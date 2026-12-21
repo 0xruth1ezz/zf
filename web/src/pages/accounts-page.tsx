@@ -23,7 +23,19 @@ function formValues(form: HTMLFormElement): AccountFormValues {
     phone: String(data.get('phone') || ''),
     password: String(data.get('password') || ''),
     ...(data.get('enabled') ? { enabled: '1' } : {}),
+    signInEnabled: data.has('signInEnabled') ? '1' : '0',
+    lotteryRepliesEnabled: data.has('lotteryRepliesEnabled') ? '1' : '0',
   };
+}
+
+function AccountSwitches({ account, readOnly }: { account?: AccountConfig; readOnly: boolean }) {
+  return (
+    <div className={account ? 'grid gap-1 sm:flex sm:flex-wrap sm:gap-x-3' : 'grid gap-1'}>
+      <Switch defaultSelected={account?.enabled ?? true} isDisabled={readOnly} name="enabled" value="1">Crawler enabled</Switch>
+      <Switch defaultSelected={account?.signInEnabled ?? true} isDisabled={readOnly} name="signInEnabled" value="1">Daily sign-in</Switch>
+      <Switch defaultSelected={account?.lotteryRepliesEnabled ?? true} isDisabled={readOnly} name="lotteryRepliesEnabled" value="1">Lottery replies</Switch>
+    </div>
+  );
 }
 
 interface DeleteAccountDialogProps {
@@ -109,8 +121,8 @@ function AccountRow({ account, readOnly, onNotice }: AccountFormProps & { accoun
           <Field isDisabled={readOnly} label="Password" name="password" placeholder="Leave blank to keep" type="password" />
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-          <Switch defaultSelected={account.enabled} isDisabled={readOnly} name="enabled" value="1">Crawler enabled</Switch>
-          <div className="flex gap-2">
+          <AccountSwitches account={account} readOnly={readOnly} />
+          <div className="ml-auto flex gap-2">
             <DeleteAccountDialog accountId={account.id} isDisabled={readOnly} onDeleted={onNotice} />
             <Button isDisabled={readOnly || mutation.isPending} size="sm" type="submit">
               {mutation.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Save aria-hidden="true" />}
@@ -157,7 +169,7 @@ function AddAccountForm({ readOnly, onNotice }: AccountFormProps) {
         <Field isDisabled={readOnly} isRequired label="Account ID" name="id" placeholder="primary" />
         <Field inputMode="numeric" isDisabled={readOnly} isRequired label="Phone" name="phone" type="tel" />
         <Field autoComplete="new-password" isDisabled={readOnly} isRequired label="Password" name="password" type="password" />
-        <Switch defaultSelected isDisabled={readOnly} name="enabled" value="1">Crawler enabled</Switch>
+        <AccountSwitches readOnly={readOnly} />
         <Button className="mt-1 w-full" isDisabled={readOnly || mutation.isPending} type="submit">
           {mutation.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Plus aria-hidden="true" />}
           {mutation.isPending ? 'Adding account' : 'Add account'}

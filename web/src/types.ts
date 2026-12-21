@@ -4,6 +4,8 @@ export interface AccountConfig {
   id: string;
   phone: string;
   enabled: boolean;
+  signInEnabled: boolean;
+  lotteryRepliesEnabled: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -58,6 +60,8 @@ export interface AccountFormValues {
   phone: string;
   password: string;
   enabled?: '1';
+  signInEnabled: '0' | '1';
+  lotteryRepliesEnabled: '0' | '1';
 }
 
 export interface LoginValues {

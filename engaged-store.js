@@ -96,6 +96,17 @@ function openEngagedStore(dbPath, htmlPath) {
   addColumnIfMissing(db, 'engaged_lotteries', 'draw_at', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, 'engaged_lotteries', 'last_engaged_date', "TEXT NOT NULL DEFAULT ''");
   addColumnIfMissing(db, 'engaged_lotteries', 'daily_engagement_count', 'INTEGER NOT NULL DEFAULT 0');
+  // The report server can start the same migration concurrently.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const column of ['sign_in_enabled', 'lottery_replies_enabled']) {
+      addColumnIfMissing(db, 'zfrontier_accounts', column, 'INTEGER NOT NULL DEFAULT 1');
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
   backfillEngagementDailyState(db);
 
   return { db, dbPath, htmlPath };
@@ -360,13 +371,16 @@ function listSignIns(store) {
 function listAccounts(store, options = {}) {
   const where = options.enabledOnly ? 'WHERE enabled = 1' : '';
   return store.db.prepare(`
-    SELECT id, phone, password, enabled, created_at AS createdAt, updated_at AS updatedAt
+    SELECT id, phone, password, enabled, sign_in_enabled AS signInEnabled,
+      lottery_replies_enabled AS lotteryRepliesEnabled, created_at AS createdAt, updated_at AS updatedAt
     FROM zfrontier_accounts
     ${where}
     ORDER BY id
   `).all().map((row) => ({
     ...row,
     enabled: row.enabled === 1,
+    signInEnabled: row.signInEnabled === 1,
+    lotteryRepliesEnabled: row.lotteryRepliesEnabled === 1,
   }));
 }
 

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { openEngagedStore, getEngagement, saveLotterySchedule, saveEngagement, listSignIns, getLotterySchedule } = require('../engaged-store');
-const { ensureLotterySchedule, secondValueForTimeZone } = require('../zfrontier-lottery-crawler');
+const { ensureLotterySchedule, secondValueForTimeZone, loadAccounts } = require('../zfrontier-lottery-crawler');
 const { dailySignIn, discoverPosts, discoverAccount, engagePost, claimAttempt, acquireLease, ownsLease, JobPool } = require('../http-worker');
 const { ZfError } = require('../zfrontier-http');
 
@@ -43,6 +43,37 @@ test('first daily check-in confirms completion, already-signed accounts do not s
   }
   await assert.rejects(dailySignIn({ api: async () => ({ sign_info: { hasDone: false } }) }, store, { id: 'failed' }, local('10:00:00'), false), /not confirmed/);
   assert.equal(listSignIns(store).length, 2);
+});
+
+test('saved account switches independently control daily sign-in and lottery writes', async (t) => {
+  const f = fixture(t);
+  f.store.db.exec("INSERT INTO zfrontier_accounts (id, phone, password, sign_in_enabled) VALUES ('a', '123', 'test', 0)");
+  const now = () => local('10:15:00');
+  const checkIn = { api: async url => ({ sign_info: { hasDone: url === '/v2/sign' } }) };
+  const [repliesOnly] = loadAccounts(f.store);
+  await dailySignIn(checkIn, f.store, repliesOnly, now(), false);
+  assert.equal(listSignIns(f.store).length, 0);
+  await engagePost({ ...f, account: repliesOnly, now });
+  assert.ok(getEngagement(f.store, 'a', 'post'));
+
+  f.store.db.exec('UPDATE zfrontier_accounts SET sign_in_enabled = 1, lottery_replies_enabled = 0');
+  const [signInOnly] = loadAccounts(f.store);
+  await dailySignIn(checkIn, f.store, signInOnly, now(), false);
+  assert.equal(listSignIns(f.store).length, 1);
+  const other = fixture(t, 'unliked');
+  await engagePost({ ...other, account: signInOnly, now });
+  assert.ok(!other.requests.some(r => r.url === '/api/circle/zanFlow' || r.url === '/v2/flow/reply'));
+});
+
+test('disabling replies during preparation cancels the pending send without consuming a slot', async (t) => {
+  const f = fixture(t);
+  let clock = local('10:14:59');
+  await engagePost({ ...f, now: () => clock, wait: async () => {
+    f.account.lotteryRepliesEnabled = false;
+    clock = local('10:15:00');
+  } });
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM lottery_attempts').get().n, 0);
+  assert.ok(!f.requests.some(r => r.url === '/v2/flow/reply'));
 });
 
 test('HTTP feed pagination deduplicates posts, ignores old publications, and detects cursor loops', async () => {

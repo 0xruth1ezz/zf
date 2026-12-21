@@ -73,8 +73,12 @@ test('database-only scheduler reports none for empty queues and disabled account
   let result = poll();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'none\n');
-  store.db.exec('UPDATE zfrontier_accounts SET enabled=0');
-  schedule('disabled', '09:01:00');
+  schedule('enabled', '09:01:00');
+  store.db.exec('UPDATE zfrontier_accounts SET lottery_replies_enabled=0');
+  result = poll();
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, 'none\n');
+  store.db.exec('UPDATE zfrontier_accounts SET enabled=0, lottery_replies_enabled=1');
   result = poll();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'none\n');

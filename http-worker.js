@@ -31,8 +31,9 @@ function ownsLease(store, owner, now = Date.now()) {
 
 async function dailySignIn(client, store, account, now = new Date(), dryRun = CONFIG.dryRun) {
   const date = dateKeyForTimeZone(now);
-  if (hasSignIn(store, account.id, date) || dryRun) return;
+  if (account.signInEnabled === false || hasSignIn(store, account.id, date) || dryRun) return;
   const status = await client.api('/v2/signInfo');
+  if (account.signInEnabled === false) return;
   if (typeof status?.sign_info?.hasDone !== 'boolean') throw new Error('Unrecognized check-in status.');
   const alreadyDone = status.sign_info.hasDone;
   const result = alreadyDone ? status : await client.api('/v2/sign');
@@ -133,17 +134,19 @@ function claimAttempt(store, record, now = new Date()) {
 }
 
 async function engagePost({ client, store, account, record, guard = () => true, signal, now = () => new Date(), wait = sleep, dryRun = CONFIG.dryRun }) {
+  const canParticipate = () => account.lotteryRepliesEnabled !== false && !client.repliesMuted && guard();
+  if (!canParticipate()) return;
   const prepared = await readPost(client, store, account, record.postId, now());
-  if (!prepared || prepared.scheduledSecond !== record.scheduledSecond || client.repliesMuted || !guard()) return;
+  if (!prepared || prepared.scheduledSecond !== record.scheduledSecond || !canParticipate()) return;
   if (!dryRun && !Number(prepared.flow.has_zan)) {
     await client.api('/api/circle/zanFlow', { id: prepared.flow.id, action: 'add' }, { referer: record.url });
   }
   let remaining;
   while ((remaining = record.scheduledSecond - secondValueForTimeZone(now())) > 0) {
     await wait(Math.min(remaining * 1000, 1000), undefined, { signal });
-    if (!guard()) return;
+    if (!canParticipate()) return;
   }
-  if (dryRun || client.repliesMuted || !guard() || !claimAttempt(store, prepared, now())) return;
+  if (dryRun || !canParticipate() || !claimAttempt(store, prepared, now())) return;
   const sentAt = now();
   let result;
   try {
@@ -227,12 +230,16 @@ async function run() {
       }
       if (Date.now() - lastAccounts >= 5000) {
         const accounts = loadAccounts(store);
-        const active = new Set(accounts.map((account) => account.id));
+        const active = new Map(accounts.map((account) => [account.id, account]));
         for (const [id, state] of clients) {
-          if (!active.has(id) || credentialsKey(accounts.find((a) => a.id === id)) !== credentialsKey(state.account)) {
+          const account = active.get(id);
+          if (!account || credentialsKey(account) !== state.client.key) {
             clients.delete(id);
             state.abort.abort();
             await state.client.close();
+          } else {
+            // Prepared jobs share this object and must see switches change before sending.
+            Object.assign(state.account, account);
           }
         }
         for (const account of accounts) {
@@ -269,7 +276,7 @@ async function run() {
         if (!CONFIG.trackedOnly) {
           if (!CONFIG.messagesOnly) {
             routine('discovery', discoveryInterval, () => discoverAccount(client, store, account, () => valid(state)));
-            routine('signIn', 60000, () => dailySignIn(client, store, account));
+            if (account.signInEnabled) routine('signIn', 60000, () => dailySignIn(client, store, account));
           }
           routine('messages', messageInterval, async () => {
             const count = await fetchPrivateMessagesHttp(client, store, account.id);
@@ -281,7 +288,7 @@ async function run() {
         const now = new Date();
         for (const record of refreshLotterySchedules(store, now)) {
           const state = clients.get(record.accountId);
-          if (!state || state.client.repliesMuted || state.client.blockedUntil > Date.now() || !Number.isFinite(record.scheduledSecond)
+          if (!state?.account.lotteryRepliesEnabled || state.client.repliesMuted || state.client.blockedUntil > Date.now() || !Number.isFinite(record.scheduledSecond)
             || record.scheduledSecond - secondValueForTimeZone(now) > 30) continue;
           jobs.start(`${record.accountId}/lottery/${record.postId}`, async () => {
             try {

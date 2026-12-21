@@ -44,6 +44,8 @@ struct AccountConfig {
     id: String,
     phone: String,
     enabled: bool,
+    sign_in_enabled: bool,
+    lottery_replies_enabled: bool,
     created_at: String,
     updated_at: String,
 }
@@ -389,7 +391,7 @@ fn ensure_schema(db_path: &Path) -> rusqlite::Result<()> {
         let _ = fs::create_dir_all(parent);
     }
 
-    let conn = Connection::open(db_path)?;
+    let mut conn = Connection::open(db_path)?;
     migrate_legacy_engagements(&conn)?;
     migrate_legacy_sign_ins(&conn)?;
     conn.execute_batch(
@@ -468,6 +470,16 @@ fn ensure_schema(db_path: &Path) -> rusqlite::Result<()> {
         "daily_engagement_count",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    for column in ["sign_in_enabled", "lottery_replies_enabled"] {
+        add_column_if_missing(
+            &tx,
+            "zfrontier_accounts",
+            column,
+            "INTEGER NOT NULL DEFAULT 1",
+        )?;
+    }
+    tx.commit()?;
     backfill_engagement_daily_state(&conn)?;
     Ok(())
 }
@@ -708,7 +720,8 @@ fn load_sign_ins(db_path: &Path) -> rusqlite::Result<Vec<SignInRecord>> {
 fn load_accounts(db_path: &Path) -> rusqlite::Result<Vec<AccountConfig>> {
     let conn = Connection::open(db_path)?;
     let mut stmt = conn.prepare(
-        "SELECT id, phone, enabled, created_at, updated_at FROM zfrontier_accounts ORDER BY id",
+        "SELECT id, phone, enabled, sign_in_enabled, lottery_replies_enabled, created_at, updated_at
+         FROM zfrontier_accounts ORDER BY id",
     )?;
     let accounts = stmt
         .query_map(params![], |row| {
@@ -716,8 +729,10 @@ fn load_accounts(db_path: &Path) -> rusqlite::Result<Vec<AccountConfig>> {
                 id: row.get(0)?,
                 phone: row.get(1)?,
                 enabled: row.get::<_, i64>(2)? == 1,
-                created_at: row.get(3)?,
-                updated_at: row.get(4)?,
+                sign_in_enabled: row.get(3)?,
+                lottery_replies_enabled: row.get(4)?,
+                created_at: row.get(5)?,
+                updated_at: row.get(6)?,
             })
         })?
         .collect();
@@ -739,6 +754,14 @@ fn save_account_from_form(db_path: &Path, body: &str) -> Result<(), String> {
     let phone = form.get("phone").map(|value| value.trim()).unwrap_or("");
     let password = form.get("password").map(|value| value.trim()).unwrap_or("");
     let enabled = i64::from(form.contains_key("enabled"));
+    let flag = |name: &str| match form.get(name).map(String::as_str) {
+        Some("1") => Ok(Some(true)),
+        Some("0") => Ok(Some(false)),
+        None => Ok(None),
+        _ => Err(format!("Invalid {name} value.")),
+    };
+    let sign_in = flag("signInEnabled")?;
+    let replies = flag("lotteryRepliesEnabled")?;
 
     if id.is_empty() {
         return Err("Account ID is required.".to_string());
@@ -763,15 +786,17 @@ fn save_account_from_form(db_path: &Path, body: &str) -> Result<(), String> {
 
     conn.execute(
         r#"
-        INSERT INTO zfrontier_accounts (id, phone, password, enabled, created_at, updated_at)
-        VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        INSERT INTO zfrontier_accounts (id, phone, password, enabled, sign_in_enabled, lottery_replies_enabled)
+        VALUES (?1, ?2, ?3, ?4, COALESCE(?5, 1), COALESCE(?6, 1))
         ON CONFLICT(id) DO UPDATE SET
           phone = excluded.phone,
           password = excluded.password,
           enabled = excluded.enabled,
+          sign_in_enabled = COALESCE(?5, sign_in_enabled),
+          lottery_replies_enabled = COALESCE(?6, lottery_replies_enabled),
           updated_at = excluded.updated_at
         "#,
-        params![id, phone, password_to_save, enabled],
+        params![id, phone, password_to_save, enabled, sign_in, replies],
     )
     .map_err(|error| error.to_string())?;
     Ok(())
@@ -1380,6 +1405,27 @@ mod tests {
             "",
         );
         assert!(response.starts_with("HTTP/1.1 200 OK"));
+    }
+
+    #[test]
+    fn account_switches_default_on_and_survive_legacy_edits() {
+        let server = TestServer::new(None);
+        let path = &server.config.db_path;
+        let settings = || {
+            let account = load_accounts(path).unwrap().pop().unwrap();
+            (account.sign_in_enabled, account.lottery_replies_enabled)
+        };
+        let edit =
+            |flags: &str| save_account_from_form(path, &format!("id=a&phone=123&enabled=1{flags}"));
+        edit("&password=test").unwrap();
+        assert_eq!(settings(), (true, true));
+        edit("&signInEnabled=0&lotteryRepliesEnabled=1").unwrap();
+        assert_eq!(settings(), (false, true));
+        edit("&signInEnabled=1&lotteryRepliesEnabled=0").unwrap();
+        edit("").unwrap();
+        assert_eq!(settings(), (true, false));
+        assert!(edit("&lotteryRepliesEnabled=invalid").is_err());
+        assert_eq!(settings(), (true, false));
     }
 
     #[test]

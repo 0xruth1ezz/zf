@@ -76,8 +76,9 @@ function compactText(text) {
 }
 
 function loadAccounts(store) {
-  const storedAccounts = loadStoredAccounts(store);
-  if (listAccounts(store).length > 0 && storedAccounts.length === 0) return [];
+  const stored = listAccounts(store);
+  const storedAccounts = stored.filter((account) => account.enabled);
+  if (stored.length > 0 && storedAccounts.length === 0) return [];
   const configuredAccounts = storedAccounts.length > 0
     ? storedAccounts
     : loadNumberedAccounts();
@@ -101,14 +102,6 @@ function loadAccounts(store) {
     ids.add(account.id);
     return account;
   });
-}
-
-function loadStoredAccounts(store) {
-  return listAccounts(store, { enabledOnly: true }).map((account) => ({
-    id: account.id,
-    phone: account.phone,
-    password: account.password,
-  }));
 }
 
 function loadNumberedAccounts() {
@@ -140,7 +133,11 @@ function normalizeAccount(rawAccount, index) {
   const id = normalizeAccountId(requestedId);
   const phone = String(rawAccount.phone || rawAccount.mobile || rawAccount.username || rawAccount.ZF_PHONE || '').trim();
   const password = String(rawAccount.password || rawAccount.pass || rawAccount.ZF_PASSWORD || '').trim();
-  return { id, phone, password };
+  return {
+    id, phone, password,
+    signInEnabled: rawAccount.signInEnabled ?? true,
+    lotteryRepliesEnabled: rawAccount.lotteryRepliesEnabled ?? true,
+  };
 }
 
 function normalizeAccountId(value) {
@@ -677,7 +674,8 @@ function saveExistingEngagementMetadata(store, existingEngagement, updates) {
 function printNextLotteryDelay() {
   const engagedStore = openEngagedStore(ENGAGED_DB, ENGAGED_HTML);
   try {
-    const enabledAccountIds = new Set(loadAccounts(engagedStore).map((account) => account.id));
+    const enabledAccountIds = new Set(loadAccounts(engagedStore)
+      .filter((account) => account.lotteryRepliesEnabled).map((account) => account.id));
     const records = refreshLotterySchedules(engagedStore)
       .filter((record) => enabledAccountIds.has(record.accountId));
     const delay = nextLotteryDelaySeconds(records);

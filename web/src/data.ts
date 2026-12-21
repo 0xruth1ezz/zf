@@ -77,12 +77,7 @@ async function submitAccount(path: string, values: Record<string, string>): Prom
 }
 
 export function saveAccount(values: AccountFormValues) {
-  return submitAccount('/api/accounts', {
-    id: values.id,
-    phone: values.phone,
-    password: values.password,
-    ...(values.enabled ? { enabled: values.enabled } : {}),
-  });
+  return submitAccount('/api/accounts', { ...values });
 }
 
 export function deleteAccount(id: string) {
