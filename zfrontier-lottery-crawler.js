@@ -33,6 +33,7 @@ const CONFIG = {
   dryRun: hasFlag('--dry-run') || process.env.DRY_RUN === '1',
   trackedOnly: hasFlag('--tracked-only'),
   messagesOnly: hasFlag('--messages-only'),
+  repliesPaused: process.env.ZF_PAUSE_REPLIES === '1',
   headless: hasFlag('--headless') || process.env.HEADLESS === '1',
   useChrome: process.env.USE_CHROME !== '0',
   proxyUrl: process.env.PROXY_URL || '',
@@ -297,9 +298,11 @@ function ensureLotterySchedule(store, record, now = new Date(), random = Math.ra
   }
 }
 
-function refreshLotterySchedules(store, now = new Date()) {
+function refreshLotterySchedules(store, now = new Date(), accountIds) {
+  if (accountIds?.size === 0) return [];
   const nowMinute = minuteValueForTimeZone(now);
   return listTrackedLotteries(store)
+    .filter((record) => !accountIds || accountIds.has(record.accountId))
     .filter((record) => dateTimeMinuteValue(record.drawAt) !== null)
     .map((record) => dateTimeMinuteValue(record.drawAt) <= nowMinute && record.scheduledSecond == null
       ? { ...record, scheduledSecond: null }
@@ -597,8 +600,8 @@ function loadTrackedActiveLotteryRequests(store, accountId, now = new Date()) {
 }
 
 function nextLotteryRequest(store, accountIds, now = new Date()) {
-  const records = refreshLotterySchedules(store, now)
-    .filter((record) => accountIds.has(record.accountId) && Number.isFinite(record.scheduledSecond))
+  const records = refreshLotterySchedules(store, now, accountIds)
+    .filter((record) => Number.isFinite(record.scheduledSecond))
     .sort((left, right) => left.scheduledSecond - right.scheduledSecond);
   for (const record of records) {
     if (nextLotteryDelaySeconds([record], now) > 0) return null;
@@ -676,8 +679,7 @@ function printNextLotteryDelay() {
   try {
     const enabledAccountIds = new Set(loadAccounts(engagedStore)
       .filter((account) => account.lotteryRepliesEnabled).map((account) => account.id));
-    const records = refreshLotterySchedules(engagedStore)
-      .filter((record) => enabledAccountIds.has(record.accountId));
+    const records = CONFIG.repliesPaused ? [] : refreshLotterySchedules(engagedStore, new Date(), enabledAccountIds);
     const delay = nextLotteryDelaySeconds(records);
     process.stdout.write(delay === null ? 'none\n' : `${delay}\n`);
   } finally {

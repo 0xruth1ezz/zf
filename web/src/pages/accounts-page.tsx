@@ -16,13 +16,14 @@ interface AccountFormProps {
   onNotice: (message: string) => void;
 }
 
-function formValues(form: HTMLFormElement): AccountFormValues {
-  const data = new FormData(form);
+function formValues(event: FormEvent<HTMLFormElement>, enabled = true): AccountFormValues {
+  const data = new FormData(event.currentTarget, (event.nativeEvent as SubmitEvent).submitter);
+  if (data.has('toggleAccount')) enabled = !enabled;
   return {
     id: String(data.get('id') || ''),
     phone: String(data.get('phone') || ''),
     password: String(data.get('password') || ''),
-    ...(data.get('enabled') ? { enabled: '1' } : {}),
+    ...(enabled ? { enabled: '1' } : {}),
     signInEnabled: data.has('signInEnabled') ? '1' : '0',
     lotteryRepliesEnabled: data.has('lotteryRepliesEnabled') ? '1' : '0',
   };
@@ -31,7 +32,6 @@ function formValues(form: HTMLFormElement): AccountFormValues {
 function AccountSwitches({ account, readOnly }: { account?: AccountConfig; readOnly: boolean }) {
   return (
     <div className={account ? 'grid gap-1 sm:flex sm:flex-wrap sm:gap-x-3' : 'grid gap-1'}>
-      <Switch defaultSelected={account?.enabled ?? true} isDisabled={readOnly} name="enabled" value="1">Crawler enabled</Switch>
       <Switch defaultSelected={account?.signInEnabled ?? true} isDisabled={readOnly} name="signInEnabled" value="1">Daily sign-in</Switch>
       <Switch defaultSelected={account?.lotteryRepliesEnabled ?? true} isDisabled={readOnly} name="lotteryRepliesEnabled" value="1">Lottery replies</Switch>
     </div>
@@ -97,7 +97,7 @@ function AccountRow({ account, readOnly, onNotice }: AccountFormProps & { accoun
 
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    mutation.mutate(formValues(event.currentTarget));
+    mutation.mutate(formValues(event, account.enabled));
   }
 
   return (
@@ -122,11 +122,14 @@ function AccountRow({ account, readOnly, onNotice }: AccountFormProps & { accoun
         </div>
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
           <AccountSwitches account={account} readOnly={readOnly} />
-          <div className="ml-auto flex gap-2">
+          <div className="ml-auto flex flex-wrap gap-2">
             <DeleteAccountDialog accountId={account.id} isDisabled={readOnly} onDeleted={onNotice} />
             <Button isDisabled={readOnly || mutation.isPending} size="sm" type="submit">
               {mutation.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Save aria-hidden="true" />}
               {mutation.isPending ? 'Saving' : 'Save'}
+            </Button>
+            <Button isDisabled={readOnly || mutation.isPending} name="toggleAccount" size="sm" type="submit" variant="outline">
+              {account.enabled ? 'Save & pause account' : 'Save & resume account'}
             </Button>
           </div>
         </div>
@@ -149,7 +152,7 @@ function AddAccountForm({ readOnly, onNotice }: AccountFormProps) {
   function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = event.currentTarget;
-    mutation.mutate(formValues(form), {
+    mutation.mutate(formValues(event), {
       onSuccess: () => form.reset(),
     });
   }
@@ -174,6 +177,9 @@ function AddAccountForm({ readOnly, onNotice }: AccountFormProps) {
           {mutation.isPending ? <LoaderCircle aria-hidden="true" className="animate-spin" /> : <Plus aria-hidden="true" />}
           {mutation.isPending ? 'Adding account' : 'Add account'}
         </Button>
+        <Button isDisabled={readOnly || mutation.isPending} name="toggleAccount" type="submit" variant="outline">
+          Add paused account
+        </Button>
         {mutation.error ? <p role="alert" className="text-sm font-medium text-destructive">{mutation.error.message}</p> : null}
       </form>
     </aside>
@@ -187,7 +193,7 @@ export function AccountsPage({ data }: { data: DashboardPayload }) {
   return (
     <>
       <PageHeader
-        description="Maintain the credentials and crawler state used for daily sign-ins and lottery engagement."
+        description="Lottery replies include finding posts and liking them. Pausing an account also stops sign-in and inbox sync."
         title="Accounts"
       />
       {readOnly ? (

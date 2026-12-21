@@ -50,13 +50,15 @@ function schedulerFixture(t) {
 test('database-only scheduler preserves assigned times, filters disabled accounts, and wakes 30 seconds early', (t) => {
   const { store, poll, schedule } = schedulerFixture(t);
   schedule('enabled', '09:01:00');
-  schedule('disabled', '09:00:10');
+  schedule('disabled', '08:00:00');
+  const paused = getLotterySchedule(store, 'disabled', 'disabled').scheduledSecond;
   const assigned = getLotterySchedule(store, 'enabled', 'enabled').scheduledSecond;
   for (const [now, expected] of [['2026-09-20T01:00:00.000Z', '30\n'], ['2026-09-20T01:00:30.000Z', '0\n']]) {
     const result = poll(now);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.stdout, expected);
     assert.equal(getLotterySchedule(store, 'enabled', 'enabled').scheduledSecond, assigned);
+    assert.equal(getLotterySchedule(store, 'disabled', 'disabled').scheduledSecond, paused);
   }
 });
 
@@ -73,11 +75,13 @@ test('database-only scheduler reports none for empty queues and disabled account
   let result = poll();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'none\n');
-  schedule('enabled', '09:01:00');
+  schedule('enabled', '08:00:00');
+  const paused = getLotterySchedule(store, 'enabled', 'enabled').scheduledSecond;
   store.db.exec('UPDATE zfrontier_accounts SET lottery_replies_enabled=0');
   result = poll();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stdout, 'none\n');
+  assert.equal(getLotterySchedule(store, 'enabled', 'enabled').scheduledSecond, paused);
   store.db.exec('UPDATE zfrontier_accounts SET enabled=0, lottery_replies_enabled=1');
   result = poll();
   assert.equal(result.status, 0, result.stderr);

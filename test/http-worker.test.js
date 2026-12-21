@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { openEngagedStore, getEngagement, saveLotterySchedule, saveEngagement, listSignIns, getLotterySchedule } = require('../engaged-store');
-const { ensureLotterySchedule, secondValueForTimeZone, loadAccounts } = require('../zfrontier-lottery-crawler');
+const { CONFIG, ensureLotterySchedule, secondValueForTimeZone, loadAccounts } = require('../zfrontier-lottery-crawler');
 const { dailySignIn, discoverPosts, discoverAccount, engagePost, claimAttempt, acquireLease, ownsLease, JobPool } = require('../http-worker');
 const { ZfError } = require('../zfrontier-http');
 
@@ -45,7 +45,7 @@ test('first daily check-in confirms completion, already-signed accounts do not s
   assert.equal(listSignIns(store).length, 2);
 });
 
-test('saved account switches independently control daily sign-in and lottery writes', async (t) => {
+test('saved account switches independently control daily sign-in and lottery crawling and replies', async (t) => {
   const f = fixture(t);
   f.store.db.exec("INSERT INTO zfrontier_accounts (id, phone, password, sign_in_enabled) VALUES ('a', '123', 'test', 0)");
   const now = () => local('10:15:00');
@@ -61,8 +61,33 @@ test('saved account switches independently control daily sign-in and lottery wri
   await dailySignIn(checkIn, f.store, signInOnly, now(), false);
   assert.equal(listSignIns(f.store).length, 1);
   const other = fixture(t, 'unliked');
+  await discoverAccount(other.client, other.store, signInOnly);
   await engagePost({ ...other, account: signInOnly, now });
-  assert.ok(!other.requests.some(r => r.url === '/api/circle/zanFlow' || r.url === '/v2/flow/reply'));
+  assert.deepEqual(other.requests, []);
+});
+
+test('global pause and site mutes both prevent lottery discovery', async (t) => {
+  const f = fixture(t);
+  const paused = CONFIG.repliesPaused;
+  t.after(() => { CONFIG.repliesPaused = paused; });
+  CONFIG.repliesPaused = true;
+  await discoverAccount(f.client, f.store, f.account);
+  CONFIG.repliesPaused = false;
+  f.client.repliesMuted = true;
+  await discoverAccount(f.client, f.store, f.account);
+  assert.deepEqual(f.requests, []);
+});
+
+test('turning off replies during discovery stops pagination and tracked post checks', async (t) => {
+  const f = fixture(t);
+  const calls = [];
+  f.client.api = async url => {
+    calls.push(url);
+    f.account.lotteryRepliesEnabled = false;
+    return { list: [{ hash_id: 'new' }], offset: 'next' };
+  };
+  await discoverAccount(f.client, f.store, f.account, undefined, local('10:00:00'));
+  assert.deepEqual(calls, ['/v2/home/flow/list']);
 });
 
 test('disabling replies during preparation cancels the pending send without consuming a slot', async (t) => {
