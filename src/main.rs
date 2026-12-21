@@ -30,6 +30,17 @@ struct Record {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ScheduledReply {
+    account_id: String,
+    post_id: String,
+    title: String,
+    url: String,
+    draw_at: String,
+    scheduled_at: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 struct SignInRecord {
     account_id: String,
     sign_in_date: String,
@@ -74,6 +85,9 @@ struct MessageSync {
 #[serde(rename_all = "camelCase")]
 struct DashboardPayload {
     records: Vec<Record>,
+    scheduled_replies: Vec<ScheduledReply>,
+    schedule_time_zone: String,
+    replies_paused: bool,
     sign_ins: Vec<SignInRecord>,
     accounts: Vec<AccountConfig>,
     messages: Vec<PrivateMessage>,
@@ -87,6 +101,8 @@ struct Config {
     bind_addr: String,
     db_path: PathBuf,
     report_auth: Option<ReportAuth>,
+    schedule_time_zone: String,
+    replies_paused: bool,
 }
 
 struct ResponseWriter {
@@ -150,6 +166,10 @@ impl Config {
             bind_addr: format!("{host}:{port}"),
             db_path,
             report_auth: report_auth_from_env(&dotenv),
+            schedule_time_zone: env_or_dotenv(&dotenv, "ZF_SIGN_IN_TZ")
+                .filter(|tz| !tz.is_empty())
+                .unwrap_or_else(|| "Asia/Shanghai".into()),
+            replies_paused: env_or_dotenv(&dotenv, "ZF_PAUSE_REPLIES").as_deref() == Some("1"),
         }
     }
 }
@@ -253,7 +273,7 @@ fn handle_client(mut stream: TcpStream, config: &Config) -> std::io::Result<()> 
             "text/html; charset=utf-8",
             &render_app_shell(),
         ),
-        ("GET", "/api/dashboard") => match load_dashboard(&config.db_path) {
+        ("GET", "/api/dashboard") => match load_dashboard(config) {
             Ok(payload) => write_json(&mut stream, "200 OK", &payload),
             Err(error) => {
                 write_json_error(&mut stream, "500 Internal Server Error", &error.to_string())
@@ -625,9 +645,13 @@ fn backfill_engagement_daily_state(conn: &Connection) -> rusqlite::Result<()> {
     )
 }
 
-fn load_dashboard(db_path: &Path) -> rusqlite::Result<DashboardPayload> {
+fn load_dashboard(config: &Config) -> rusqlite::Result<DashboardPayload> {
+    let db_path = &config.db_path;
     Ok(DashboardPayload {
         records: load_records(db_path)?,
+        scheduled_replies: load_scheduled_replies(db_path)?,
+        schedule_time_zone: config.schedule_time_zone.clone(),
+        replies_paused: config.replies_paused,
         sign_ins: load_sign_ins(db_path)?,
         accounts: load_accounts(db_path)?,
         messages: load_private_messages(db_path)?,
@@ -635,6 +659,29 @@ fn load_dashboard(db_path: &Path) -> rusqlite::Result<DashboardPayload> {
         generated_at: sqlite_now(db_path)?,
         is_snapshot: false,
     })
+}
+
+fn load_scheduled_replies(db_path: &Path) -> rusqlite::Result<Vec<ScheduledReply>> {
+    let conn = Connection::open(db_path)?;
+    // The worker owns this table and can start after the report server.
+    if !conn.table_exists(None, "lottery_schedules")? {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT account_id, post_id, title, url, draw_at, datetime(scheduled_second, 'unixepoch')
+         FROM lottery_schedules WHERE scheduled_second IS NOT NULL AND draw_at != ''",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(ScheduledReply {
+            account_id: row.get(0)?,
+            post_id: row.get(1)?,
+            title: row.get(2)?,
+            url: row.get(3)?,
+            draw_at: row.get(4)?,
+            scheduled_at: row.get(5)?,
+        })
+    })?;
+    rows.collect()
 }
 
 fn load_records(db_path: &Path) -> rusqlite::Result<Vec<Record>> {
@@ -1054,6 +1101,8 @@ mod tests {
                     bind_addr: "127.0.0.1:0".to_string(),
                     db_path,
                     report_auth: auth,
+                    schedule_time_zone: "Asia/Shanghai".into(),
+                    replies_paused: false,
                 },
             }
         }
@@ -1437,9 +1486,39 @@ mod tests {
     }
 
     #[test]
+    fn dashboard_reads_unanswered_threads_from_the_worker_schedule() {
+        let server = TestServer::new(None);
+        let path = &server.config.db_path;
+        assert!(load_dashboard(&server.config)
+            .unwrap()
+            .scheduled_replies
+            .is_empty());
+        let conn = Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE lottery_schedules (
+                account_id TEXT, post_id TEXT, title TEXT, url TEXT, draw_at TEXT, scheduled_second INTEGER
+             );
+             INSERT INTO lottery_schedules VALUES
+               ('a','new','First reply','https://example.org/new','2026-12-22 09:00',unixepoch('2026-12-21 23:58:07')),
+               ('a','closed','Closed','https://example.org/closed','',NULL);",
+        ).unwrap();
+        let response = server.request("GET", "/api/dashboard", "", "");
+        let data: serde_json::Value =
+            serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
+        assert_eq!(data["scheduledReplies"].as_array().unwrap().len(), 1);
+        let reply = &data["scheduledReplies"][0];
+        assert_eq!(reply["postId"], "new");
+        assert_eq!(reply["scheduledAt"], "2026-12-21 23:58:07");
+        assert_eq!(data["scheduleTimeZone"], "Asia/Shanghai");
+    }
+
+    #[test]
     fn dashboard_json_uses_client_contract_keys() {
         let payload = DashboardPayload {
             records: Vec::new(),
+            scheduled_replies: Vec::new(),
+            schedule_time_zone: "Asia/Shanghai".into(),
+            replies_paused: false,
             sign_ins: Vec::new(),
             accounts: Vec::new(),
             messages: Vec::new(),

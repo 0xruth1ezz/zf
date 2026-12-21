@@ -11,6 +11,7 @@ export function AccountColorProvider({ data, children }: { data: DashboardPayloa
       (left.createdAt || '').localeCompare(right.createdAt || '') || left.id.localeCompare(right.id));
     const historicalIds = [...new Set([
       ...(data.records || []), ...(data.signIns || []),
+      ...(data.scheduledReplies || []),
       ...(data.messages || []), ...(data.messageSync || []),
     ].map((row) => row.accountId).filter(Boolean))].sort();
     const ids = [...new Set([...accounts.map((account) => account.id), ...historicalIds])];

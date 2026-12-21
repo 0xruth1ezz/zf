@@ -91,6 +91,49 @@ test('activity deep links restore filters, sorting, both pages, and the selected
   assert.equal(params(page).get('signInPage'), '2');
 });
 
+test('scheduled replies show remaining local-day plans in order and retain independent filters and pages', async (t) => {
+  const data = fixture();
+  data.generatedAt = '2026-10-02T23:29:30Z';
+  data.scheduleTimeZone = 'Asia/Shanghai';
+  data.accounts.push({ id: 'off', enabled: false }, { id: 'quiet', enabled: true, lotteryRepliesEnabled: false });
+  const plan = (postId, scheduledAt, accountId = 'a') => ({
+    postId, accountId, title: 'Scheduled thread ' + postId, url: 'https://www.zfrontier.com/app/flow/' + postId,
+    drawAt: '2026-10-05 12:00', scheduledAt,
+  });
+  data.scheduledReplies = [
+    plan('tomorrow', '2026-10-04 07:30:00'), plan('past', '2026-10-03 07:29:29'),
+    plan('paused', '2026-10-03 08:30:00', 'off'), plan('disabled', '2026-10-03 13:00:00', 'quiet'),
+    { ...plan('closed', '2026-10-03 08:00:00'), drawAt: '2026-10-03 08:00' },
+    plan('last', '2026-10-03 23:59:59', 'b'),
+    ...Array.from({ length: 20 }, (_, i) => plan('p' + i, '2026-10-03 ' + new Date((7.5 * 3600 + 900 * i) * 1000).toISOString().slice(11, 19))),
+  ];
+  data.records.push({ ...data.scheduledReplies.at(-1), lastEngagedDate: '2026-10-03', dailyEngagementCount: 2, engagedAt: data.generatedAt });
+  const { page } = await openReport(t, '/?lotteryPage=2#activity', data);
+  await page.getByRole('tab', { name: /Scheduled today.*21/ }).click();
+  const table = page.getByRole('grid', { name: 'Scheduled replies' });
+  await table.waitFor();
+  assert.equal(await table.getByRole('link').first().getAttribute('href'), 'https://www.zfrontier.com/app/flow/p0');
+  assert.match(await table.getByRole('row').nth(1).innerText(), /07:30:00.*p0.*\b0\b/s);
+  assert.match(await table.getByRole('row').last().innerText(), /p19.*\b2\b/s);
+  await page.getByRole('button', { name: 'Next page', exact: true }).click();
+  assert.equal(params(page).get('scheduledPage'), '2');
+  assert.equal(params(page).get('lotteryPage'), '2');
+  await page.reload();
+  await table.getByText('23:59:59').waitFor();
+  await selectAccount(page, 'a');
+  assert.equal(params(page).has('scheduledPage'), false);
+  await page.getByRole('textbox', { name: 'Search activity' }).fill('last');
+  await page.getByRole('heading', { name: 'No matching scheduled replies' }).waitFor();
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await table.waitFor();
+  await page.getByRole('listbox').waitFor({ state: 'hidden' });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  data.repliesPaused = true;
+  await page.getByRole('button', { name: 'Refresh crawler data' }).click();
+  await page.getByRole('heading', { name: 'Lottery replies are paused' }).waitFor();
+});
+
 test('account selection is shared across pages while page-specific filters survive navigation and reset', async (t) => {
   const { page } = await openReport(t);
   await selectAccount(page, 'a');
@@ -230,7 +273,7 @@ test('the shared account selector includes historical accounts from either page'
 });
 
 test('saved HTML snapshots keep URL filters and the shared account when opened locally', async (t) => {
-  const { openEngagedStore, replacePrivateMessages, renderEngagementHtml } = require('../engaged-store');
+  const { openEngagedStore, replacePrivateMessages, renderEngagementHtml, saveLotterySchedule } = require('../engaged-store');
   const root = path.resolve(__dirname, '../target');
   fs.mkdirSync(root, { recursive: true });
   const dir = fs.mkdtempSync(path.join(root, 'url-filter-snapshot-'));
@@ -245,8 +288,14 @@ test('saved HTML snapshots keep URL filters and the shared account when opened l
     for (const id of ['a', 'b']) {
       replacePrivateMessages(store, id, data.messages.filter((message) => message.accountId === id));
     }
+    saveLotterySchedule(store, {
+      accountId: 'a', postId: 'first', title: 'First scheduled reply', url: 'https://www.zfrontier.com/app/flow/first',
+      drawAt: '2026-10-04 12:00', scheduledSecond: Date.parse('2026-10-03T08:15:00Z') / 1000,
+    });
+    t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-10-03T00:00:00Z') });
     renderEngagementHtml(store);
   } finally {
+    t.mock.timers.reset();
     store.db.close();
   }
   const browser = await chromium.launch({ headless: true });
@@ -255,6 +304,9 @@ test('saved HTML snapshots keep URL filters and the shared account when opened l
     await page.goto(pathToFileURL(file).href + '#activity');
     await selectAccount(page, 'a');
     assert.equal(params(page).get('account'), 'a');
+    await page.getByRole('tab', { name: /Scheduled today/ }).click();
+    await page.getByRole('link', { name: 'First scheduled reply' }).waitFor();
+    assert.match(await page.getByRole('grid').innerText(), /08:15:00/);
     await navigate(page, 'Messages');
     await page.getByRole('textbox', { name: 'Search messages' }).fill('中文 + &');
     await toggle(page, 'Unread only');

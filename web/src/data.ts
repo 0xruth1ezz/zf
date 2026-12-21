@@ -110,6 +110,25 @@ export function chinaDateKey() {
   return chinaDateFormatter.format(new Date());
 }
 
+// The worker stores local clock readings, not UTC instants. Compare against
+// the report timestamp in that same zone, even when reading an offline snapshot.
+export function scheduledToday(data: DashboardPayload) {
+  if (data.repliesPaused || !data.scheduledReplies?.length) return [];
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: data.scheduleTimeZone || 'Asia/Shanghai', hourCycle: 'h23',
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  }).formatToParts(new Date(data.generatedAt));
+  const { year, month, day, hour, minute, second } = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  const today = `${year}-${month}-${day}`;
+  const now = `${today} ${hour}:${minute}:${second}`;
+  const enabled = new Set(data.accounts.filter(a => a.enabled && a.lotteryRepliesEnabled !== false).map(a => a.id));
+  return data.scheduledReplies.filter(reply =>
+    (!data.accounts.length || enabled.has(reply.accountId))
+    && reply.scheduledAt.startsWith(today) && reply.scheduledAt > now
+    && reply.scheduledAt < reply.drawAt
+  ).sort((a, b) => a.scheduledAt.localeCompare(b.scheduledAt));
+}
+
 export function humanizeStatus(value: string) {
   return String(value || 'unknown')
     .split('_')

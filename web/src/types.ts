@@ -10,12 +10,19 @@ export interface AccountConfig {
   updatedAt: string;
 }
 
-export interface LotteryRecord {
+interface LotteryThread {
   accountId: string;
   postId: string;
   title: string;
   url: string;
   drawAt: string;
+}
+
+export interface ScheduledReply extends LotteryThread {
+  scheduledAt: string;
+}
+
+export interface LotteryRecord extends LotteryThread {
   lastEngagedDate: string;
   dailyEngagementCount: number;
   engagedAt: string;
@@ -48,6 +55,9 @@ export interface MessageSyncStatus {
 export interface DashboardPayload {
   accounts: AccountConfig[];
   records: LotteryRecord[];
+  scheduledReplies: ScheduledReply[];
+  scheduleTimeZone: string;
+  repliesPaused: boolean;
   signIns: SignInRecord[];
   messages: PrivateMessage[];
   messageSync: MessageSyncStatus[];

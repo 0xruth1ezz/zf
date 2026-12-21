@@ -188,7 +188,6 @@ async function engagePost({ client, store, account, record, guard = () => true, 
     throw error;
   }
   log.info(`[${account.id}] HTTP lottery confirmed: ${record.postId}, reply ${result.reply.id}, scheduled ${record.scheduledSecond}, sent ${sentAt.toISOString()}, ${now().getTime() - sentAt.getTime()}ms.`);
-  renderEngagementHtml(store);
 }
 
 // Jobs start independently. A slow account/login/request never holds another
@@ -310,6 +309,7 @@ async function run() {
             } finally {
               if (valid(state) && lotteryEnabled(state.account, state.client)) {
                 rescheduleLotteryRequest(store, record.accountId, { uniqueKey: record.postId, userData: record });
+                renderEngagementHtml(store);
               }
             }
           });

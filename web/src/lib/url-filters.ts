@@ -8,8 +8,9 @@ export interface UrlFilters {
   includeUnknown: boolean;
   sort: 'engagedAt' | 'drawAt';
   direction: 'ascending' | 'descending';
-  activityTab: 'lotteries' | 'sign-ins';
+  activityTab: 'lotteries' | 'scheduled' | 'sign-ins';
   lotteryPage: number;
+  scheduledPage: number;
   signInPage: number;
   messagesSearch: string;
   unreadOnly: boolean;
@@ -34,6 +35,7 @@ export const FILTER_DEFAULTS: Readonly<UrlFilters> = Object.freeze({
   direction: 'descending',
   activityTab: 'lotteries',
   lotteryPage: 1,
+  scheduledPage: 1,
   signInPage: 1,
   messagesSearch: '',
   unreadOnly: false,
@@ -46,7 +48,7 @@ const changeEvent = 'zf:filters-changed';
 
 function readFilters(search: string): UrlFilters {
   const params = new URLSearchParams(search);
-  function readPage(key: 'lotteryPage' | 'signInPage' | 'messagesPage') {
+  function readPage(key: 'lotteryPage' | 'scheduledPage' | 'signInPage' | 'messagesPage') {
     const value = params.get(key) || '';
     const page = Number(value);
     return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(page) ? page : FILTER_DEFAULTS[key];
@@ -62,8 +64,9 @@ function readFilters(search: string): UrlFilters {
     includeUnknown: params.get('includeUnknown') === '1',
     sort: readChoice('sort', ['engagedAt', 'drawAt'], FILTER_DEFAULTS.sort),
     direction: readChoice('direction', ['ascending', 'descending'], FILTER_DEFAULTS.direction),
-    activityTab: readChoice('activityTab', ['lotteries', 'sign-ins'], FILTER_DEFAULTS.activityTab),
+    activityTab: readChoice('activityTab', ['lotteries', 'scheduled', 'sign-ins'], FILTER_DEFAULTS.activityTab),
     lotteryPage: readPage('lotteryPage'),
+    scheduledPage: readPage('scheduledPage'),
     signInPage: readPage('signInPage'),
     messagesSearch: params.get('messagesSearch') || FILTER_DEFAULTS.messagesSearch,
     unreadOnly: params.get('unreadOnly') === '1',
@@ -88,9 +91,9 @@ const updateFilters: UpdateFilters = (changes, { replace = false } = {}) => {
   const current = readFilters(url.search);
   const next = { ...current, ...changes };
   if (next.account !== current.account) {
-    next.lotteryPage = next.signInPage = next.messagesPage = 1;
+    next.lotteryPage = next.scheduledPage = next.signInPage = next.messagesPage = 1;
   }
-  if (next.activitySearch !== current.activitySearch) next.lotteryPage = next.signInPage = 1;
+  if (next.activitySearch !== current.activitySearch) next.lotteryPage = next.scheduledPage = next.signInPage = 1;
   if (lotteryFilterKeys.some((key) => next[key] !== current[key])) {
     next.lotteryPage = 1;
   }

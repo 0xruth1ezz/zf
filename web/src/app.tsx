@@ -74,7 +74,7 @@ function Workspace() {
   const dashboard = useQuery({
     queryKey: ['dashboard'],
     queryFn: fetchDashboard,
-    refetchInterval: isSnapshotMode() ? false : 15 * 60 * 1000,
+    refetchInterval: isSnapshotMode() ? false : route === 'activity' ? 60_000 : 15 * 60_000,
     refetchIntervalInBackground: true,
     refetchOnWindowFocus: true,
   });
@@ -84,6 +84,7 @@ function Workspace() {
 
   const accountIds = [...new Set([
     ...dashboard.data.accounts.map((account) => account.id),
+    ...(dashboard.data.accounts.length ? [] : (dashboard.data.scheduledReplies || []).map((item) => item.accountId)),
     ...[
       ...dashboard.data.records, ...dashboard.data.signIns,
       ...(dashboard.data.messages || []), ...(dashboard.data.messageSync || []),

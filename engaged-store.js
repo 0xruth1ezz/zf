@@ -388,10 +388,15 @@ function listAccounts(store, options = {}) {
 
 function renderEngagementHtml(store) {
   const lotteryRows = listEngagements(store);
+  const scheduledReplies = store.db.prepare(`
+    SELECT account_id AS accountId, post_id AS postId, title, url, draw_at AS drawAt,
+      datetime(scheduled_second, 'unixepoch') AS scheduledAt
+    FROM lottery_schedules WHERE scheduled_second IS NOT NULL AND draw_at != ''
+  `).all();
   const signInRows = listSignIns(store);
   const accountRows = listAccounts(store);
   const temporaryPath = `${store.htmlPath}.${process.pid}.tmp`;
-  fs.writeFileSync(temporaryPath, buildSnapshotHtml(lotteryRows, signInRows, accountRows, listPrivateMessages(store), listMessageSync(store)), 'utf8');
+  fs.writeFileSync(temporaryPath, buildSnapshotHtml(lotteryRows, signInRows, accountRows, listPrivateMessages(store), listMessageSync(store), scheduledReplies), 'utf8');
   fs.renameSync(temporaryPath, store.htmlPath);
 }
 
@@ -442,9 +447,12 @@ function listMessageSync(store) {
   `).all();
 }
 
-function buildSnapshotHtml(lotteryRows, signInRows, accountRows, messages, messageSync) {
+function buildSnapshotHtml(lotteryRows, signInRows, accountRows, messages, messageSync, scheduledReplies) {
   const data = JSON.stringify({
     records: lotteryRows,
+    scheduledReplies,
+    scheduleTimeZone: process.env.ZF_SIGN_IN_TZ || 'Asia/Shanghai',
+    repliesPaused: process.env.ZF_PAUSE_REPLIES === '1',
     signIns: signInRows.map(({ url: _url, ...row }) => row),
     accounts: accountRows.map(({ password: _password, ...account }) => account),
     messages,

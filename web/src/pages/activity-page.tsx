@@ -1,6 +1,6 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
 import type { SortDescriptor, SortDirection } from 'react-aria-components';
-import type { DashboardPayload, LotteryRecord, SignInRecord } from '../types';
+import type { DashboardPayload, LotteryRecord, ScheduledReply, SignInRecord } from '../types';
 import type { FilteredPageProps } from '../lib/url-filters';
 import { ArrowDown, ArrowUp, ArrowUpDown, ExternalLink, Filter, SlidersHorizontal } from 'lucide-react';
 import { Tab, TabList, TabPanel, Tabs } from 'react-aria-components';
@@ -26,6 +26,7 @@ import {
   formatDateTime,
   formatDrawTime,
   humanizeStatus,
+  scheduledToday,
   statusVariant,
 } from '../data';
 
@@ -111,6 +112,15 @@ interface PagedTableProps {
   onPageChange: (page: number) => void;
 }
 
+function ThreadLink({ record }: { record: Pick<LotteryRecord, 'url' | 'title'> }) {
+  return (
+    <a className="inline-flex items-start gap-1.5 font-medium text-foreground underline decoration-border underline-offset-4 hover:text-primary hover:decoration-primary" href={record.url} rel="noreferrer" target="_blank">
+      <span className="whitespace-normal text-pretty">{record.title}</span>
+      <ExternalLink aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
+    </a>
+  );
+}
+
 interface LotteryTableProps extends PagedTableProps {
   records: LotteryRecord[];
   onSortChange: (descriptor: SortDescriptor) => void;
@@ -156,10 +166,7 @@ function LotteryTable({ records, page, onPageChange, onSortChange, sortDescripto
                 </TableCell>
                 <TableCell><AccountBadge accountId={record.accountId} /></TableCell>
                 <TableCell className="min-w-72 max-w-xl text-left">
-                  <a className="inline-flex items-start gap-1.5 font-medium text-foreground underline decoration-border underline-offset-4 hover:text-primary hover:decoration-primary" href={record.url} rel="noreferrer" target="_blank">
-                    <span className="whitespace-normal text-pretty">{record.title}</span>
-                    <ExternalLink aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" />
-                  </a>
+                  <ThreadLink record={record} />
                 </TableCell>
                 <TableCell>
                   {record.drawAt ? <time className="tabular-nums" dateTime={record.drawAt}>{formatDrawTime(record.drawAt)}</time> : <Badge>Unknown</Badge>}
@@ -182,6 +189,62 @@ function LotteryTable({ records, page, onPageChange, onSortChange, sortDescripto
         </Table>
       </div>
       <Pagination label="Lottery threads" onPageChange={onPageChange} page={currentPage} pageSize={PAGE_SIZE} total={records.length} />
+    </>
+  );
+}
+
+interface ScheduleTableProps extends PagedTableProps {
+  replies: ScheduledReply[];
+  records: LotteryRecord[];
+  timeZone: string;
+}
+
+function ScheduleTable({ replies, records, timeZone, page, onPageChange }: ScheduleTableProps) {
+  const rows = replies.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  const date = replies[0].scheduledAt.slice(0, 10);
+  const counts = new Map(records.filter(r => r.lastEngagedDate === date)
+    .map(r => [`${r.accountId}:${r.postId}`, r.dailyEngagementCount]));
+
+  return (
+    <>
+      <p className="mb-3 text-xs leading-5 text-muted-foreground">
+        Next reply per account and thread · {date} · {timeZone}
+      </p>
+      <div aria-label="Scheduled replies table" className="overflow-x-auto rounded-lg border border-border bg-card" role="region" tabIndex={0}>
+        <Table aria-label="Scheduled replies" className="table-fixed">
+          <TableHeaderRow>
+            <TableColumn className="w-28">Reply time</TableColumn>
+            <TableColumn className="hidden w-28 sm:table-cell">Account</TableColumn>
+            <TableColumn isRowHeader>Thread</TableColumn>
+            <TableColumn className="hidden w-28 text-center lg:table-cell">Sent today</TableColumn>
+            <TableColumn className="hidden w-44 text-right lg:table-cell">Draw time</TableColumn>
+          </TableHeaderRow>
+          <TableRows>
+            {rows.map((reply) => {
+              const id = `${reply.accountId}:${reply.postId}`;
+              const sent = counts.get(id) ?? 0;
+              return (
+                <TableRow key={id} id={id}>
+                  <TableCell className="font-medium tabular-nums">
+                    <time dateTime={reply.scheduledAt}>{reply.scheduledAt.slice(11)}</time>
+                    <div className="mt-1 sm:hidden"><AccountBadge accountId={reply.accountId} className="max-w-full truncate" /></div>
+                  </TableCell>
+                  <TableCell className="hidden sm:table-cell"><AccountBadge accountId={reply.accountId} className="max-w-full truncate" /></TableCell>
+                  <TableCell className="whitespace-normal [overflow-wrap:anywhere]">
+                    <ThreadLink record={reply} />
+                    <div className="mt-1 text-xs leading-5 text-muted-foreground lg:hidden">
+                      Sent today {sent} · Draw {formatDrawTime(reply.drawAt)}
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden text-center tabular-nums lg:table-cell">{sent}</TableCell>
+                  <TableCell className="hidden tabular-nums lg:table-cell"><time dateTime={reply.drawAt}>{formatDrawTime(reply.drawAt)}</time></TableCell>
+                </TableRow>
+              );
+            })}
+          </TableRows>
+        </Table>
+      </div>
+      <Pagination label="Scheduled replies" onPageChange={onPageChange} page={page} pageSize={PAGE_SIZE} total={replies.length} />
     </>
   );
 }
@@ -232,8 +295,14 @@ export function ActivityPage({ data, filters, setFilters, accountIds }: Filtered
   const { account, activitySearch: search, includeDrawn, includeUnknown, sort, direction, activityTab } = filters;
   const sortDescriptor = useMemo(() => ({ column: sort, direction }), [sort, direction]);
 
+  const normalizedSearch = search.trim().toLowerCase();
+  const schedule = useMemo(() => scheduledToday(data), [data]);
+  const filteredSchedule = schedule.filter((reply) => (
+    (account === 'all' || reply.accountId === account)
+    && `${reply.title} ${reply.postId} ${reply.accountId}`.toLowerCase().includes(normalizedSearch)
+  ));
+
   const filteredRecords = useMemo(() => {
-    const normalizedSearch = search.trim().toLowerCase();
     const now = chinaMinuteKey();
     return data.records
       .filter((record) => {
@@ -250,29 +319,29 @@ export function ActivityPage({ data, filters, setFilters, accountIds }: Filtered
           : compareOptional(left.engagedAt, right.engagedAt, ascending);
         return byValue || left.accountId.localeCompare(right.accountId) || left.postId.localeCompare(right.postId);
       });
-  }, [account, data.records, includeDrawn, includeUnknown, search, sortDescriptor]);
+  }, [account, data.records, includeDrawn, includeUnknown, normalizedSearch, sortDescriptor]);
 
   const filteredSignIns = useMemo(() => {
-    const normalizedSearch = search.trim().toLowerCase();
     return data.signIns.filter((record) => (
       (account === 'all' || record.accountId === account)
       && (!normalizedSearch || `${record.accountId} ${record.status} ${record.message}`.toLowerCase().includes(normalizedSearch))
     ));
-  }, [account, data.signIns, search]);
+  }, [account, data.signIns, normalizedSearch]);
 
   const lotteryPage = Math.min(filters.lotteryPage, Math.max(1, Math.ceil(filteredRecords.length / PAGE_SIZE))) - 1;
+  const scheduledPage = Math.min(filters.scheduledPage, Math.max(1, Math.ceil(filteredSchedule.length / PAGE_SIZE))) - 1;
   const signInPage = Math.min(filters.signInPage, Math.max(1, Math.ceil(filteredSignIns.length / PAGE_SIZE))) - 1;
 
   useEffect(() => {
-    if (filters.lotteryPage !== lotteryPage + 1 || filters.signInPage !== signInPage + 1) {
-      setFilters({ lotteryPage: lotteryPage + 1, signInPage: signInPage + 1 }, { replace: true });
+    if (filters.lotteryPage !== lotteryPage + 1 || filters.scheduledPage !== scheduledPage + 1 || filters.signInPage !== signInPage + 1) {
+      setFilters({ lotteryPage: lotteryPage + 1, scheduledPage: scheduledPage + 1, signInPage: signInPage + 1 }, { replace: true });
     }
-  }, [filters.lotteryPage, filters.signInPage, lotteryPage, signInPage, setFilters]);
+  }, [filters.lotteryPage, filters.scheduledPage, filters.signInPage, lotteryPage, scheduledPage, signInPage, setFilters]);
 
   function clearFilters() {
     setFilters({
       account: 'all', activitySearch: '', includeDrawn: false, includeUnknown: false,
-      sort: 'engagedAt', direction: 'descending', lotteryPage: 1, signInPage: 1,
+      sort: 'engagedAt', direction: 'descending', lotteryPage: 1, scheduledPage: 1, signInPage: 1,
     });
   }
 
@@ -287,7 +356,7 @@ export function ActivityPage({ data, filters, setFilters, accountIds }: Filtered
 
   return (
     <>
-      <PageHeader title="Activity" description="Review lottery engagement and daily sign-in outcomes across every crawler account." />
+      <PageHeader title="Activity" description="Review lottery threads, upcoming replies and daily sign-ins across accounts." />
       <Summary
         accounts={data.accounts.filter((item) => account === 'all' || item.id === account)}
         generatedAt={data.generatedAt}
@@ -296,35 +365,41 @@ export function ActivityPage({ data, filters, setFilters, accountIds }: Filtered
       />
 
       <div className="mb-6 rounded-lg border border-border bg-card p-3 shadow-xs">
-        <div className="grid gap-3 md:grid-cols-[minmax(220px,1fr)_220px]">
+        <div className={activityTab === 'scheduled'
+          ? 'grid grid-cols-[minmax(0,1fr)_auto] items-end gap-3 md:grid-cols-[minmax(0,1fr)_180px_auto]'
+          : 'grid gap-3 md:grid-cols-[minmax(220px,1fr)_220px]'}>
           <Field
             aria-label="Search activity"
+            className={activityTab === 'scheduled' ? 'col-span-full md:col-span-1' : undefined}
             label="Search"
             onChange={(value) => setFilters({ activitySearch: value }, { replace: true })}
-            placeholder="Thread, post ID, status…"
+            placeholder={activityTab === 'scheduled' ? 'Thread or post ID…' : 'Thread, post ID, status…'}
             value={search}
           />
           <Select label="Account" onSelectionChange={(key) => { if (key !== null) setFilters({ account: String(key) }); }} selectedKey={account}>
             <SelectItem id="all">All accounts</SelectItem>
             {accountIds.map((id) => <SelectItem key={id} id={id}>{id}</SelectItem>)}
           </Select>
-        </div>
-        <div className="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3">
-          <div className="mr-auto flex flex-wrap items-center gap-x-5 gap-y-1">
-            <Switch isSelected={includeDrawn} onChange={(value) => setFilters({ includeDrawn: value })}>Include drawn</Switch>
-            <Switch isSelected={includeUnknown} onChange={(value) => setFilters({ includeUnknown: value })}>Unknown draw times</Switch>
+          <div className={activityTab === 'scheduled' ? 'contents' : 'col-span-full flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-border pt-3'}>
+            {activityTab !== 'scheduled' && (
+              <div className="mr-auto flex flex-wrap items-center gap-x-5 gap-y-1">
+                <Switch isSelected={includeDrawn} onChange={(value) => setFilters({ includeDrawn: value })}>Include drawn</Switch>
+                <Switch isSelected={includeUnknown} onChange={(value) => setFilters({ includeUnknown: value })}>Unknown draw times</Switch>
+              </div>
+            )}
+            <Button onPress={clearFilters} size="sm" variant="ghost">
+              <SlidersHorizontal aria-hidden="true" /> Reset
+            </Button>
           </div>
-          <Button onPress={clearFilters} size="sm" variant="ghost">
-            <SlidersHorizontal aria-hidden="true" /> Reset
-          </Button>
         </div>
       </div>
 
       <Tabs selectedKey={activityTab} onSelectionChange={(key) => {
-        if (key === 'lotteries' || key === 'sign-ins') setFilters({ activityTab: key });
+        if (key === 'lotteries' || key === 'scheduled' || key === 'sign-ins') setFilters({ activityTab: key });
       }}>
-        <TabList aria-label="Activity type" className="mb-4 flex w-fit gap-1 rounded-lg bg-muted p-1">
+        <TabList aria-label="Activity type" className="mb-4 grid grid-cols-3 gap-1 rounded-lg bg-muted p-1 sm:flex sm:w-fit">
           <Tab className="tab-trigger" id="lotteries">Lottery threads <span>{filteredRecords.length}</span></Tab>
+          <Tab className="tab-trigger" id="scheduled">Scheduled today <span>{filteredSchedule.length}</span></Tab>
           <Tab className="tab-trigger" id="sign-ins">Daily sign-ins <span>{filteredSignIns.length}</span></Tab>
         </TabList>
         <TabPanel className="outline-none" id="lotteries">
@@ -342,6 +417,18 @@ export function ActivityPage({ data, filters, setFilters, accountIds }: Filtered
               records={filteredRecords}
               sortDescriptor={sortDescriptor}
             />
+          )}
+        </TabPanel>
+        <TabPanel className="outline-none" id="scheduled">
+          {data.repliesPaused ? (
+            <EmptyState title="Lottery replies are paused" description="The schedule will resume when automatic replies are enabled." />
+          ) : !schedule.length ? (
+            <EmptyState title="No more replies scheduled today" description="New plans appear here as the crawler finds eligible threads." />
+          ) : !filteredSchedule.length ? (
+            <EmptyState title="No matching scheduled replies" description="Choose another account or clear the search." onReset={clearFilters} />
+          ) : (
+            <ScheduleTable replies={filteredSchedule} records={data.records} timeZone={data.scheduleTimeZone}
+              page={scheduledPage} onPageChange={(page) => setFilters({ scheduledPage: page + 1 })} />
           )}
         </TabPanel>
         <TabPanel className="outline-none" id="sign-ins">
