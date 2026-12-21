@@ -89,6 +89,21 @@ test('HTTP 200 rate errors are rejected and block further requests without retry
   assert.equal(f.requests.length, count);
 });
 
+test('a confirmed mute survives restarts and blocks replies only for the affected account', async (t) => {
+  let msg = '内容重复';
+  const f = fixture(t, (r) => r.url.endsWith('/v2/flow/reply') ? json({ ok: 1, msg }) : success());
+  await assert.rejects(f.client.api('/v2/flow/reply'), /code 1/);
+  msg = '您已被禁言，暂不可回复 (*ﾟДﾟ*)';
+  await assert.rejects(f.client.api('/v2/flow/reply'), /禁言/);
+  const restarted = new ZfHttpClient(f.options);
+  await restarted.api('/v2/sign');
+  await restarted.html('/app/messages');
+  await assert.rejects(restarted.signed('/v2/flow/reply'), /禁言/);
+  assert.equal(f.requests.filter(r => r.url.endsWith('/v2/flow/reply')).length, 2);
+  const other = fixture(t);
+  await other.client.api('/v2/flow/reply');
+});
+
 test('uncertain POST delivery and redirects are not replayed or forwarded to another origin', async (t) => {
   let action = 'timeout';
   const f = fixture(t, (r) => {

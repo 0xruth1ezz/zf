@@ -70,6 +70,38 @@ test('discovery retains tracked posts beyond the publish window without entering
   assert.ok(!calls.includes('/v2/flow/reply'));
 });
 
+test('an inaccessible post retires its schedule without losing history or skipping later posts', async (t) => {
+  const f = fixture(t, 'active');
+  const missing = { ...f.record, postId: 'missing', url: 'https://www.zfrontier.com/app/flow/missing' };
+  saveEngagement(f.store, { ...missing, engagedAt: local('08:00:00').toISOString() });
+  const api = f.client.api;
+  let resource = '/v2/flow/detail';
+  f.client.api = async (url, fields) => {
+    if (url === '/v2/home/flow/list') return { list: [{ hash_id: 'missing' }] };
+    if (fields.id === 'missing') throw new ZfError('帖子无法访问', { code: 404, resource });
+    return api(url, fields);
+  };
+  const discover = () => discoverAccount(f.client, f.store, f.account, undefined, local('10:00:00'));
+  await discover();
+  assert.equal(getLotterySchedule(f.store, 'a', 'missing').drawAt, '');
+  assert.equal(getLotterySchedule(f.store, 'a', 'missing').scheduledSecond, null);
+  assert.equal(getEngagement(f.store, 'a', 'missing').drawAt, missing.drawAt);
+  assert.ok(f.requests.some(r => r.fields.id === 'active'));
+  resource = '/v2/signInfo';
+  await assert.rejects(discover(), /帖子无法访问/);
+});
+
+test('a mute reported by another job cancels a prepared reply before claiming its window', async (t) => {
+  const f = fixture(t);
+  let clock = local('10:14:59');
+  await engagePost({ ...f, now: () => clock, wait: async () => {
+    f.client.repliesMuted = true;
+    clock = local('10:15:00');
+  } });
+  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM lottery_attempts').get().n, 0);
+  assert.ok(!f.requests.some(r => r.url === '/v2/flow/reply'));
+});
+
 test('independent jobs send at their assigned times; a blocked first job does not hold the next', async (t) => {
   const f = fixture(t);
   let clock = local('10:14:45');

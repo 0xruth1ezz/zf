@@ -8,9 +8,9 @@ const ORIGIN = 'https://www.zfrontier.com';
 const SESSION_HEADERS = ['user-agent', 'accept-language', 'sec-ch-ua', 'sec-ch-ua-mobile', 'sec-ch-ua-platform', 'x-client-locale'];
 
 class ZfError extends Error {
-  constructor(message, { status, code, rejected = false } = {}) {
+  constructor(message, { status, code, resource, rejected = false } = {}) {
     super(message);
-    Object.assign(this, { status, code, rejected });
+    Object.assign(this, { status, code, resource, rejected });
   }
 }
 
@@ -36,6 +36,7 @@ class ZfHttpClient {
       if (!this.credentialsChanged) {
         this.jar = CookieJar.deserializeSync(saved.jar);
         this.headers = saved.headers;
+        this.repliesMuted = saved.repliesMuted === true;
       }
     } catch (error) {
       if (error.code !== 'ENOENT') this.credentialsChanged = true;
@@ -46,7 +47,8 @@ class ZfHttpClient {
     fs.mkdirSync(path.dirname(this.sessionFile), { recursive: true, mode: 0o700 });
     const temporary = `${this.sessionFile}.${randomUUID()}.tmp`;
     try {
-      fs.writeFileSync(temporary, JSON.stringify({ key: this.key, headers: this.headers, jar: this.jar.serializeSync() }), { mode: 0o600 });
+      fs.writeFileSync(temporary, JSON.stringify({ key: this.key, headers: this.headers,
+        jar: this.jar.serializeSync(), repliesMuted: this.repliesMuted }), { mode: 0o600 });
       fs.renameSync(temporary, this.sessionFile);
     } finally {
       fs.rmSync(temporary, { force: true });
@@ -116,10 +118,17 @@ class ZfHttpClient {
   }
 
   async signed(resource, fields = {}, options = {}) {
+    const reply = resource === '/v2/flow/reply';
+    if (reply && this.repliesMuted) throw new ZfError('Replies paused (账号已被禁言).', { rejected: true });
     const text = await this.raw(resource, { ...options, method: 'POST', fields });
     let result;
     try { result = JSON.parse(text); } catch { throw new ZfError('ZF returned an unrecognized API response.'); }
     if (result.ok !== 0) {
+      if (reply && result.ok === 1 && typeof result.msg === 'string' && result.msg.includes('禁言')) {
+        this.repliesMuted = true;
+        this.persist();
+        throw new ZfError('Replies paused (账号已被禁言).', { code: result.ok, resource, rejected: true });
+      }
       // The website also reports rate/verification failures with HTTP 200.
       if (result.ok === 20001) {
         this.blockedUntil = this.now() + 15 * 60000;
@@ -127,7 +136,7 @@ class ZfHttpClient {
         // Respect the cooldown, then retrieve a fresh token before retrying.
         this.validatedDay = '';
       }
-      throw new ZfError(`ZF API rejected the request (code ${String(result.ok)}).`, { code: result.ok, rejected: true });
+      throw new ZfError(`ZF API rejected the request (code ${String(result.ok)}).`, { code: result.ok, resource, rejected: true });
     }
     return result.data;
   }

@@ -74,7 +74,16 @@ async function discoverPosts(client, now = new Date()) {
 }
 
 async function readPost(client, store, account, postId, now = new Date()) {
-  const data = await client.api('/v2/flow/detail', { id: postId });
+  let data;
+  try {
+    data = await client.api('/v2/flow/detail', { id: postId });
+  } catch (error) {
+    if (error.resource !== '/v2/flow/detail' || error.code !== 404) throw error;
+    const record = getLotterySchedule(store, account.id, postId) || getEngagement(store, account.id, postId);
+    if (record) saveLotterySchedule(store, { ...record, drawAt: '', scheduledSecond: null });
+    log.warning(`[${account.id}] Skipping inaccessible post ${postId} (code 404).`);
+    return null;
+  }
   const flow = data?.flow;
   if (!flow || !Number.isSafeInteger(Number(flow.id)) || flow.hash_id !== postId) throw new Error('Unrecognized post details.');
   const existing = getEngagement(store, account.id, postId);
@@ -126,7 +135,7 @@ function claimAttempt(store, record, now = new Date()) {
 
 async function engagePost({ client, store, account, record, guard = () => true, signal, now = () => new Date(), wait = sleep, dryRun = CONFIG.dryRun }) {
   const prepared = await readPost(client, store, account, record.postId, now());
-  if (!prepared || prepared.scheduledSecond !== record.scheduledSecond || !guard()) return;
+  if (!prepared || prepared.scheduledSecond !== record.scheduledSecond || client.repliesMuted || !guard()) return;
   if (!dryRun && !Number(prepared.flow.has_zan)) {
     await client.api('/api/circle/zanFlow', { id: prepared.flow.id, action: 'add' }, { referer: record.url });
   }
@@ -135,7 +144,7 @@ async function engagePost({ client, store, account, record, guard = () => true, 
     await wait(Math.min(remaining * 1000, 1000), undefined, { signal });
     if (!guard()) return;
   }
-  if (dryRun || !guard() || !claimAttempt(store, prepared, now())) return;
+  if (dryRun || client.repliesMuted || !guard() || !claimAttempt(store, prepared, now())) return;
   const { start: windowStart } = lotteryWindowForSecond(record.scheduledSecond);
   const sentAt = now();
   let result;
@@ -191,6 +200,7 @@ async function run() {
   const jobs = new JobPool();
   const clients = new Map();
   const service = process.argv.includes('--service');
+  const repliesPaused = process.env.ZF_PAUSE_REPLIES === '1';
   const discoveryInterval = interval('CRAWL_INTERVAL_SECONDS', 3600);
   const messageInterval = interval('MESSAGE_FETCH_INTERVAL_SECONDS', 900);
   const retryInterval = interval('CRAWLER_RESTART_DELAY_SECONDS', 60);
@@ -208,6 +218,7 @@ async function run() {
     }
     if (!leaseAcquired) throw new Error('Could not acquire the HTTP worker lease.');
     log.info('HTTP worker started; Playwright is used only to restore authentication.');
+    if (repliesPaused) log.info('Lottery likes and replies are paused.');
     renderEngagementHtml(store);
     let lastAccounts = -Infinity;
     let lastHeartbeat = -Infinity;
@@ -268,11 +279,11 @@ async function run() {
           });
         }
       }
-      if (!CONFIG.messagesOnly && (service || CONFIG.trackedOnly)) {
+      if (!repliesPaused && !CONFIG.messagesOnly && (service || CONFIG.trackedOnly)) {
         const now = new Date();
         for (const record of refreshLotterySchedules(store, now)) {
           const state = clients.get(record.accountId);
-          if (!state || state.client.blockedUntil > Date.now() || !Number.isFinite(record.scheduledSecond)
+          if (!state || state.client.repliesMuted || state.client.blockedUntil > Date.now() || !Number.isFinite(record.scheduledSecond)
             || record.scheduledSecond - secondValueForTimeZone(now) > 30) continue;
           jobs.start(`${record.accountId}/lottery/${record.postId}`, async () => {
             try {
