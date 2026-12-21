@@ -189,6 +189,7 @@ function AddAccountForm({ readOnly, onNotice }: AccountFormProps) {
 export function AccountsPage({ data }: { data: DashboardPayload }) {
   const [notice, setNotice] = useState('');
   const readOnly = isSnapshotMode();
+  const accounts = [...data.accounts].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 
   return (
     <>
@@ -216,11 +217,11 @@ export function AccountsPage({ data }: { data: DashboardPayload }) {
               <h2 className="text-sm font-semibold" id="saved-accounts-title">Saved accounts</h2>
               <p className="mt-1 text-xs text-muted-foreground">Enabled database accounts take priority over environment fallback credentials.</p>
             </div>
-            <Badge>{data.accounts.length}</Badge>
+            <Badge>{accounts.length}</Badge>
           </div>
-          {data.accounts.length ? (
+          {accounts.length ? (
             <div className="grid gap-3">
-              {data.accounts.map((account) => (
+              {accounts.map((account) => (
                 <AccountRow key={`${account.id}:${account.updatedAt}`} account={account} onNotice={setNotice} readOnly={readOnly} />
               ))}
             </div>

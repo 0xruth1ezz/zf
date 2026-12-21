@@ -151,7 +151,7 @@ test('a failed inbox remains distinguishable from a successfully checked empty i
   assert.match(await sync.locator('li').filter({ has: page.getByText('failed', { exact: true }) }).innerText(), /Could not check inbox/);
 });
 
-test('account colors stay distinct and readable across filters, pages, and newly added accounts', async (t) => {
+test('accounts appear newest first and retain their colors across filters, pages, and additions', async (t) => {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
@@ -176,9 +176,12 @@ test('account colors stay distinct and readable across filters, pages, and newly
   await page.getByRole('link', { name: 'Accounts', exact: true }).click();
   await page.getByRole('heading', { name: 'Accounts', exact: true }).waitFor();
   assert.deepEqual(await colors(), initial);
-  data.accounts.push({ id: '001', enabled: true, createdAt: '2026-09-21T00:00:00Z' });
+  data.accounts[0].updatedAt = '2026-09-22T00:00:00Z';
+  data.accounts.unshift({ id: '001', enabled: true, createdAt: '2026-09-21T00:00:00Z' });
   await page.reload();
   await page.getByText('001', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('article [data-kind="account"]').allTextContents(),
+    ['001', 'account-with-a-long-name', 'ba', 'ab', '189', '150', '191']);
   const afterAdding = await colors();
   for (const [id, color] of Object.entries(initial)) assert.equal(afterAdding[id], color);
   assert.equal(new Set(Object.values(afterAdding)).size, data.accounts.length);
