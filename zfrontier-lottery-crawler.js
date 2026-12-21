@@ -41,6 +41,7 @@ const CONFIG = {
 
 const LOTTERY_PREPARE_SECONDS = 30;
 const LOTTERY_LATE_SECONDS = 15;
+const LOTTERY_SPACING_SECONDS = 5 * 60;
 const DAILY_LOTTERY_REPLIES = 4;
 const LOTTERY_OPEN_SECONDS = 7.5 * 3600;
 // Every post uses the same configured time zone; reuse the native ICU formatter.
@@ -220,6 +221,19 @@ function alreadyAttempted(record) {
   return Number.isFinite(engagedAt.getTime()) && secondValueForTimeZone(engagedAt) >= record.scheduledSecond;
 }
 
+// Subtract the blocked seconds on both sides of each planned reply.
+function freeReplyRanges(start, end, occupied, gap) {
+  const ranges = [];
+  for (const second of occupied) {
+    const until = Math.min(end, second - gap + 1);
+    if (until > start) ranges.push({ start, length: until - start });
+    start = Math.max(start, second + gap);
+    if (start >= end) break;
+  }
+  if (start < end) ranges.push({ start, length: end - start });
+  return ranges;
+}
+
 function nextLotteryEngagementSecond(record, now = new Date(), random = Math.random, reserved = new Set()) {
   const drawMinute = dateTimeMinuteValue(record.drawAt);
   if (drawMinute === null) return null;
@@ -231,29 +245,35 @@ function nextLotteryEngagementSecond(record, now = new Date(), random = Math.ran
     const end = Math.min(day + 86400, drawMinute * 60);
     const remaining = remainingReplies(record, day);
     if (remaining <= 0 || nowSecond >= end) continue;
-    if (record.scheduledSecond >= start && record.scheduledSecond < end
+    const planned = record.scheduledSecond >= start && record.scheduledSecond < end
       && nowSecond <= record.scheduledSecond + LOTTERY_LATE_SECONDS
-      && !reserved.has(record.scheduledSecond) && !alreadyAttempted(record)) {
-      return record.scheduledSecond;
-    }
+      && !reserved.has(record.scheduledSecond) && !alreadyAttempted(record);
+    if (planned && record.scheduledSecond <= nowSecond + LOTTERY_PREPARE_SECONDS) return record.scheduledSecond;
 
     const earliest = Math.max(start, Math.ceil(nowSecond) + LOTTERY_PREPARE_SECONDS);
     if (earliest >= end) continue;
-    const occupied = [...reserved].filter((second) => second >= earliest && second < end)
-      .sort((left, right) => left - right);
-    const available = end - earliest - occupied.length;
-    if (available <= 0) continue;
-    // Leave preparation time for later replies when the deadline permits.
-    const count = Math.min(remaining, Math.ceil(available / LOTTERY_PREPARE_SECONDS));
-    const choices = available - (count - 1) * LOTTERY_PREPARE_SECONDS;
-    // Persist only the earliest of the remaining random times, then sample again after sending.
-    const first = Math.min(...Array.from({ length: count }, () => random()));
-    let selected = earliest + Math.floor(first * choices);
-    for (const second of occupied) {
-      if (second > selected) break;
-      selected += 1;
+    const target = Math.min(remaining, Math.ceil((end - earliest) / LOTTERY_PREPARE_SECONDS));
+    const occupied = [...reserved].sort((a, b) => a - b);
+    for (const gap of [LOTTERY_SPACING_SECONDS, 60, 1]) {
+      // For existing close pairs, only move the later job and only if spacing improves.
+      if (planned && !occupied.some((s) => s < record.scheduledSecond && record.scheduledSecond - s < gap)) {
+        return record.scheduledSecond;
+      }
+      const ranges = freeReplyRanges(earliest, end, occupied, gap);
+      const available = ranges.reduce((sum, range) => sum + range.length, 0);
+      if (!available) continue;
+      const count = Math.min(remaining, Math.ceil(available / LOTTERY_PREPARE_SECONDS));
+      // Relax spacing before sacrificing another reply to the draw deadline.
+      if (gap > 1 && count < target) continue;
+      const spacing = Math.max(LOTTERY_PREPARE_SECONDS, Math.min(gap, Math.floor(available / count)));
+      const choices = available - (count - 1) * spacing;
+      const first = Math.min(...Array.from({ length: count }, () => random()));
+      let offset = Math.floor(first * choices);
+      for (const range of ranges) {
+        if (offset < range.length) return range.start + offset;
+        offset -= range.length;
+      }
     }
-    return selected;
   }
   return null;
 }
@@ -285,6 +305,13 @@ function ensureLotterySchedule(store, record, now = new Date(), random = Math.ra
       SELECT scheduled_second FROM lottery_schedules
       WHERE scheduled_second IS NOT NULL AND NOT (account_id = ? AND post_id = ?)
     `).all(record.accountId, record.postId).map((row) => row.scheduled_second));
+    // Once a job finishes its old slot disappears from lottery_schedules.
+    const recent = store.db.prepare(`
+      SELECT engaged_at FROM engaged_lotteries WHERE account_id = ? ORDER BY engaged_at DESC LIMIT 1
+    `).get(record.accountId);
+    if (recent && Number.isFinite(Date.parse(recent.engaged_at))) {
+      reserved.add(Math.ceil(secondValueForTimeZone(new Date(recent.engaged_at))));
+    }
     schedule.scheduledSecond = nextLotteryEngagementSecond(schedule, now, random, reserved);
     if (!existing || ['title', 'url', 'drawAt', 'scheduledSecond']
       .some((key) => existing[key] !== schedule[key])) {

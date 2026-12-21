@@ -57,19 +57,55 @@ test('each account/post gets a persisted random time, including never-engaged di
   assert.equal(nextLotteryRequest(store, new Set(['secondary']), due), null);
 });
 
-test('random collisions still produce different persisted times for every post and account', (t) => {
+test('identical random draws still space posts and accounts apart across restarts', (t) => {
   const store = createStore(t);
   const now = localDate('2026-09-20T06:00:00');
   const schedules = [lottery('one'), lottery('two'), lottery('one', 'secondary')]
     .map((record) => ensureLotterySchedule(store, record, now, () => 0.5));
-  assert.equal(new Set(schedules.map((record) => record.scheduledSecond)).size, 3);
-  assert.ok(Math.max(...schedules.map((r) => r.scheduledSecond))
-    - Math.min(...schedules.map((r) => r.scheduledSecond)) < 30, 'no fixed minimum interval is imposed');
+  const times = schedules.map((record) => record.scheduledSecond).sort((a, b) => a - b);
+  assert.ok(times.slice(1).every((time, i) => time - times[i] >= 300));
   store.db.close();
   store.db = openEngagedStore(store.dbPath, store.htmlPath).db;
   for (const original of schedules) {
     assert.equal(ensureLotterySchedule(store, original, now).scheduledSecond, original.scheduledSecond);
   }
+});
+
+test('a close pair is separated without moving the first or a reply already in preparation', (t) => {
+  const store = createStore(t);
+  const first = localSecond('2026-09-20T18:20:18');
+  saveLotterySchedule(store, { ...lottery('a'), scheduledSecond: first });
+  saveLotterySchedule(store, { ...lottery('b'), scheduledSecond: first + 5 });
+  const now = dateForSecond(first - 3600);
+  const next = ensureLotterySchedule(store, lottery('b'), now, () => 0.5);
+  assert.ok(Math.abs(next.scheduledSecond - first) >= 300);
+  assert.equal(getLotterySchedule(store, 'primary', 'a').scheduledSecond, first);
+  assert.equal(ensureLotterySchedule(store, lottery('b'), now, () => 0).scheduledSecond, next.scheduledSecond);
+  saveLotterySchedule(store, { ...lottery('b'), scheduledSecond: first + 5 });
+  assert.equal(ensureLotterySchedule(store, lottery('b'), dateForSecond(first - 10)).scheduledSecond, first + 5);
+});
+
+test('short windows relax spacing but never reuse a second or cross the draw', () => {
+  const record = { ...lottery('post', 'primary', '2026-09-20 10:25'),
+    lastEngagedDate: '2026-09-20', dailyEngagementCount: 3 };
+  const draw = localSecond('2026-09-20T10:25:00');
+  const occupied = new Set([draw - 2]);
+  const next = (seconds) => nextLotteryEngagementSecond(record, dateForSecond(draw - seconds), () => 0.9999, occupied);
+  assert.equal(next(240), draw - 62);
+  assert.equal(next(32), draw - 1);
+  occupied.add(draw - 1);
+  assert.equal(next(32), null);
+});
+
+test('a completed reply still spaces new posts without using up a short draw window', (t) => {
+  const store = createStore(t);
+  const now = localDate('2026-09-20T10:19:59');
+  saveEngagement(store, { ...lottery('sent'), engagedAt: now.toISOString() });
+  const normal = ensureLotterySchedule(store, lottery('normal'), now, () => 0);
+  assert.ok(normal.scheduledSecond >= localSecond('2026-09-20T10:24:59'));
+  const urgent = ensureLotterySchedule(store, lottery('urgent', 'primary', '2026-09-20 10:25'), now, () => 0.99);
+  assert.ok(urgent.scheduledSecond >= localSecond('2026-09-20T10:20:59'));
+  assert.ok(urgent.scheduledSecond < localSecond('2026-09-20T10:23:30'));
 });
 
 test('a delayed scan cannot turn a backlog into an immediately executable batch', (t) => {
