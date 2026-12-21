@@ -40,7 +40,7 @@ const CONFIG = {
 
 const LOTTERY_PREPARE_SECONDS = 30;
 const LOTTERY_LATE_SECONDS = 15;
-const LOTTERY_WINDOW_SECONDS = 2 * 3600;
+const DAILY_LOTTERY_REPLIES = 4;
 const LOTTERY_OPEN_SECONDS = 7.5 * 3600;
 // Every post uses the same configured time zone; reuse the native ICU formatter.
 const DATE_TIME_FORMATTER = new Intl.DateTimeFormat('en-US', {
@@ -197,63 +197,65 @@ function secondValueForTimeZone(date) {
     + date.getUTCSeconds() + date.getUTCMilliseconds() / 1000;
 }
 
-function lotteryWindowForSecond(second) {
-  const dayStart = Math.floor(second / 86400) * 86400;
-  const opening = dayStart + LOTTERY_OPEN_SECONDS;
-  const start = opening + Math.floor((second - opening) / LOTTERY_WINDOW_SECONDS) * LOTTERY_WINDOW_SECONDS;
-  return { start, end: Math.min(start + LOTTERY_WINDOW_SECONDS, dayStart + 86400) };
-}
-
-function wasEngagedInWindow(record, start, end) {
-  if (record?.attemptedSeconds?.some((second) => second >= start && second < end)) return true;
-  const engagedAt = new Date(record?.engagedAt || '');
-  if (Number.isNaN(engagedAt.getTime())) return false;
-  const engagedSecond = secondValueForTimeZone(engagedAt);
-  return engagedSecond >= start && engagedSecond < end;
-}
-
-function loadLotteryAttemptSeconds(store, record, now = new Date()) {
-  // Use the actual send time so legacy hourly attempts also occupy the correct
-  // two-hour window, including attempts on either side of a half-hour boundary.
+function loadLotteryAttempts(store, record, now) {
+  const today = Math.floor(secondValueForTimeZone(now) / 86400) * 86400;
+  // Both legacy window starts and new scheduled seconds are local to the send day.
   return store.db.prepare(`
-    SELECT started_at FROM lottery_attempts WHERE account_id = ? AND post_id = ?
-      AND hour_start >= ?
-  `).all(record.accountId, record.postId, Math.floor(secondValueForTimeZone(now) / 86400) * 86400)
-    .map((row) => secondValueForTimeZone(new Date(row.started_at)));
+    SELECT hour_start AS second, state FROM lottery_attempts
+    WHERE account_id = ? AND post_id = ? AND hour_start >= ?
+  `).all(record.accountId, record.postId, today);
+}
+
+function remainingReplies(record, day) {
+  const attempts = (record.attempts || []).filter(({ second }) => second >= day && second < day + 86400);
+  const confirmed = attempts.filter(({ state }) => state === 'confirmed').length;
+  const date = new Date(day * 1000).toISOString().slice(0, 10);
+  const recorded = record.lastEngagedDate === date ? record.dailyEngagementCount : 0;
+  // Legacy successes may exist only in the report. Pending and uncertain sends also use a slot.
+  const unconfirmed = attempts.length - confirmed;
+  return DAILY_LOTTERY_REPLIES - Math.max(recorded, confirmed) - unconfirmed;
+}
+
+function alreadyAttempted(record) {
+  if (record.attempts?.some(({ second }) => second === record.scheduledSecond)) return true;
+  const engagedAt = new Date(record.engagedAt || '');
+  return Number.isFinite(engagedAt.getTime()) && secondValueForTimeZone(engagedAt) >= record.scheduledSecond;
 }
 
 function nextLotteryEngagementSecond(record, now = new Date(), random = Math.random, reserved = new Set()) {
   const drawMinute = dateTimeMinuteValue(record.drawAt);
   if (drawMinute === null) return null;
-  const drawSecond = drawMinute * 60;
   const nowSecond = secondValueForTimeZone(now);
   const today = Math.floor(nowSecond / 86400) * 86400;
 
   for (let day = today; day <= today + 86400; day += 86400) {
-    for (let start = day + LOTTERY_OPEN_SECONDS; start < day + 86400; start += LOTTERY_WINDOW_SECONDS) {
-      const end = Math.min(start + LOTTERY_WINDOW_SECONDS, day + 86400, drawSecond);
-      if (nowSecond >= end || wasEngagedInWindow(record, start, end)) continue;
-
-      // Preserve a plan across restarts only while it can still run on time.
-      // Overdue posts get a new future time instead of forming a catch-up batch.
-      if (record.scheduledSecond >= start && record.scheduledSecond < end
-        && nowSecond <= record.scheduledSecond + LOTTERY_LATE_SECONDS
-        && !reserved.has(record.scheduledSecond)) {
-        return record.scheduledSecond;
-      }
-      const earliest = Math.max(start, Math.ceil(nowSecond) + LOTTERY_PREPARE_SECONDS);
-      if (earliest >= end) continue;
-      const occupied = [...reserved].filter((second) => second >= earliest && second < end)
-        .sort((left, right) => left - right);
-      const available = end - earliest - occupied.length;
-      if (available <= 0) continue;
-      let selected = earliest + Math.floor(random() * available);
-      for (const second of occupied) {
-        if (second > selected) break;
-        selected += 1;
-      }
-      return selected;
+    const start = day + LOTTERY_OPEN_SECONDS;
+    const end = Math.min(day + 86400, drawMinute * 60);
+    const remaining = remainingReplies(record, day);
+    if (remaining <= 0 || nowSecond >= end) continue;
+    if (record.scheduledSecond >= start && record.scheduledSecond < end
+      && nowSecond <= record.scheduledSecond + LOTTERY_LATE_SECONDS
+      && !reserved.has(record.scheduledSecond) && !alreadyAttempted(record)) {
+      return record.scheduledSecond;
     }
+
+    const earliest = Math.max(start, Math.ceil(nowSecond) + LOTTERY_PREPARE_SECONDS);
+    if (earliest >= end) continue;
+    const occupied = [...reserved].filter((second) => second >= earliest && second < end)
+      .sort((left, right) => left - right);
+    const available = end - earliest - occupied.length;
+    if (available <= 0) continue;
+    // Leave preparation time for later replies when the deadline permits.
+    const count = Math.min(remaining, Math.ceil(available / LOTTERY_PREPARE_SECONDS));
+    const choices = available - (count - 1) * LOTTERY_PREPARE_SECONDS;
+    // Persist only the earliest of the remaining random times, then sample again after sending.
+    const first = Math.min(...Array.from({ length: count }, () => random()));
+    let selected = earliest + Math.floor(first * choices);
+    for (const second of occupied) {
+      if (second > selected) break;
+      selected += 1;
+    }
+    return selected;
   }
   return null;
 }
@@ -261,15 +263,13 @@ function nextLotteryEngagementSecond(record, now = new Date(), random = Math.ran
 function isLotteryEngagementDue(record, now = new Date()) {
   if (!Number.isFinite(record?.scheduledSecond)) return false;
   const nowSecond = secondValueForTimeZone(now);
-  const { start, end } = lotteryWindowForSecond(record.scheduledSecond);
-  const dayStart = Math.floor(record.scheduledSecond / 86400) * 86400;
+  const day = Math.floor(nowSecond / 86400) * 86400;
   const drawMinute = dateTimeMinuteValue(record.drawAt);
-  return record.scheduledSecond >= dayStart + LOTTERY_OPEN_SECONDS
+  return record.scheduledSecond >= day + LOTTERY_OPEN_SECONDS
     && nowSecond >= record.scheduledSecond
     && nowSecond <= record.scheduledSecond + LOTTERY_LATE_SECONDS
-    && nowSecond < end
     && drawMinute !== null && nowSecond < drawMinute * 60
-    && !wasEngagedInWindow(record, start, end);
+    && remainingReplies(record, day) > 0 && !alreadyAttempted(record);
 }
 
 function ensureLotterySchedule(store, record, now = new Date(), random = Math.random) {
@@ -280,8 +280,9 @@ function ensureLotterySchedule(store, record, now = new Date(), random = Math.ra
     const existing = getLotterySchedule(store, record.accountId, record.postId);
     const engagement = getEngagement(store, record.accountId, record.postId);
     const schedule = { ...engagement, ...existing, ...record,
-      engagedAt: engagement?.engagedAt, scheduledSecond: existing?.scheduledSecond };
-    schedule.attemptedSeconds = loadLotteryAttemptSeconds(store, record, now);
+      engagedAt: engagement?.engagedAt, lastEngagedDate: engagement?.lastEngagedDate,
+      dailyEngagementCount: engagement?.dailyEngagementCount, scheduledSecond: existing?.scheduledSecond };
+    schedule.attempts = loadLotteryAttempts(store, record, now);
     const reserved = new Set(store.db.prepare(`
       SELECT scheduled_second FROM lottery_schedules
       WHERE scheduled_second IS NOT NULL AND NOT (account_id = ? AND post_id = ?)
@@ -707,14 +708,12 @@ module.exports = {
   finishCrawlerProcess,
   isDrawTimeCompleted,
   isLotteryEngagementDue,
-  lotteryWindowForSecond,
-  loadLotteryAttemptSeconds,
+  loadLotteryAttempts,
   nextLotteryRequest,
   loadTrackedActiveLotteryRequests,
   mergePostRequests,
   nextLotteryDelaySeconds,
   nextLotteryEngagementSecond,
-  // Keep existing callers compatible with the new two-hour schedule.
   isHourlyEngagementDue: isLotteryEngagementDue,
   nextHourlyLotteryRequest: nextLotteryRequest,
   nextHourlyDelaySeconds: nextLotteryDelaySeconds,

@@ -91,7 +91,7 @@ test('an inaccessible post retires its schedule without losing history or skippi
   await assert.rejects(discover(), /帖子无法访问/);
 });
 
-test('a mute reported by another job cancels a prepared reply before claiming its window', async (t) => {
+test('a mute reported by another job cancels a prepared reply before claiming its slot', async (t) => {
   const f = fixture(t);
   let clock = local('10:14:59');
   await engagePost({ ...f, now: () => clock, wait: async () => {
@@ -119,7 +119,7 @@ test('independent jobs send at their assigned times; a blocked first job does no
   release(); await pool.drain();
 });
 
-test('uncertain delivery is persisted and cannot be retried in the same two-hour window after restarting', async (t) => {
+test('uncertain delivery is persisted and cannot be replayed after restarting', async (t) => {
   const f = fixture(t);
   let sends = 0;
   f.client.signed = async () => { sends++; throw new Error('connection closed'); };
@@ -130,7 +130,7 @@ test('uncertain delivery is persisted and cannot be retried in the same two-hour
   f.store.db.close();
   f.store.db = openEngagedStore(f.store.dbPath, f.store.htmlPath).db;
   const next = ensureLotterySchedule(f.store, f.record, local('11:00:00'), () => 0);
-  assert.equal(next.scheduledSecond, secondValueForTimeZone(local('11:30:00')));
+  assert.ok(next.scheduledSecond >= secondValueForTimeZone(local('11:00:30')));
   await engagePost({ ...f, now: () => local('11:00:00') });
   assert.equal(sends, 1);
 });
@@ -139,7 +139,7 @@ test('pending crash records also prevent repeats, while confirmed rejections can
   const f = fixture(t);
   assert.equal(claimAttempt(f.store, f.record, local('10:15:00')), true);
   assert.equal(claimAttempt(f.store, f.record, local('10:15:00')), false);
-  assert.ok(ensureLotterySchedule(f.store, f.record, local('10:15:01')).scheduledSecond >= secondValueForTimeZone(local('11:30:00')));
+  assert.ok(ensureLotterySchedule(f.store, f.record, local('10:15:01')).scheduledSecond >= secondValueForTimeZone(local('10:15:31')));
   f.store.db.exec('DELETE FROM lottery_attempts');
   saveLotterySchedule(f.store, f.record);
   f.client.signed = async () => { throw new ZfError('rate limited', { code: 20001, rejected: true }); };
@@ -165,7 +165,7 @@ test('late preparations, disabled accounts, expired draws and dry runs cannot su
   }
 });
 
-test('successful reply and daily count commit together; a second call cannot repeat the window', async (t) => {
+test('successful reply and daily count commit together; a second call cannot repeat the same slot', async (t) => {
   const f = fixture(t);
   saveEngagement(f.store, { ...f.record, engagedAt: local('09:10:00').toISOString(), lastEngagedDate: '2026-09-21', dailyEngagementCount: 2 });
   await engagePost({ ...f, now: () => local('10:15:00') });
@@ -175,31 +175,45 @@ test('successful reply and daily count commit together; a second call cannot rep
   assert.equal(f.requests.filter((r) => r.url === '/v2/flow/reply').length, 1);
 });
 
-test('attempt claims cover both hours and release at the next half-hour window boundary', (t) => {
+test('four random replies per account and post survive restarts, then reset on the next local day', async (t) => {
   const f = fixture(t);
-  assert.equal(claimAttempt(f.store, f.record, local('10:15:00')), true);
-  const secondHour = { ...f.record, scheduledSecond: secondValueForTimeZone(local('11:15:00')) };
-  saveLotterySchedule(f.store, secondHour);
-  assert.equal(claimAttempt(f.store, secondHour, local('11:15:00')), false);
-  const nextWindow = { ...f.record, scheduledSecond: secondValueForTimeZone(local('11:30:00')) };
-  saveLotterySchedule(f.store, nextWindow);
-  assert.equal(claimAttempt(f.store, nextWindow, local('11:30:00')), true);
-  assert.equal(f.store.db.prepare('SELECT count(*) AS n FROM lottery_attempts').get().n, 2);
-});
-
-test('legacy hourly attempts use their send time to block only the matching two-hour window', (t) => {
-  for (const [time, blocked] of [['09:20:00', false], ['09:40:00', true], ['10:05:00', true]]) {
-    const f = fixture(t, time);
-    const hour = Math.floor(secondValueForTimeZone(local(time)) / 3600) * 3600;
-    f.store.db.prepare(`INSERT INTO lottery_attempts (account_id, post_id, hour_start, started_at, state)
-      VALUES (?, ?, ?, ?, 'uncertain')`).run('a', time, hour, local(time).toISOString());
+  let now = local('10:15:00');
+  for (let count = 1; count <= 4; count++) {
+    const record = ensureLotterySchedule(f.store, f.record, now, () => 0.2);
+    assert.ok(record.scheduledSecond >= secondValueForTimeZone(now));
+    assert.ok(record.scheduledSecond < secondValueForTimeZone(local('23:59:59')));
+    now = new Date((record.scheduledSecond - 8 * 3600) * 1000);
+    await engagePost({ ...f, record, now: () => now });
+    assert.equal(getEngagement(f.store, 'a', 'post').dailyEngagementCount, count);
     f.store.db.close();
     f.store.db = openEngagedStore(f.store.dbPath, f.store.htmlPath).db;
-    // Check the final send guard against the old row even before schedule refresh.
-    assert.equal(claimAttempt(f.store, f.record, local('10:15:00')), !blocked, time);
-    const next = ensureLotterySchedule(f.store, f.record, local('10:15:01'), () => 0);
-    assert.equal(next.scheduledSecond, secondValueForTimeZone(local('11:30:00')), time);
   }
+  const fifth = { ...f.record, scheduledSecond: secondValueForTimeZone(now) + 60 };
+  saveLotterySchedule(f.store, fifth);
+  assert.equal(claimAttempt(f.store, fifth, new Date(now.getTime() + 60000)), false);
+  for (const other of [{ ...fifth, accountId: 'b' }, { ...fifth, postId: 'other' }]) {
+    saveLotterySchedule(f.store, other);
+    assert.equal(claimAttempt(f.store, other, new Date(now.getTime() + 60000)), true);
+  }
+  const tomorrow = ensureLotterySchedule(f.store, f.record, now, () => 0);
+  const opening = new Date('2026-09-22T07:30:00+08:00');
+  assert.equal(tomorrow.scheduledSecond, secondValueForTimeZone(opening));
+  await engagePost({ ...f, record: tomorrow, now: () => opening });
+  assert.equal(getEngagement(f.store, 'a', 'post').dailyEngagementCount, 1);
+  assert.equal(f.requests.filter(r => r.url === '/v2/flow/reply').length, 5);
+});
+
+test('pending and uncertain legacy sends count alongside successes without double counting', (t) => {
+  const f = fixture(t);
+  saveEngagement(f.store, { ...f.record, engagedAt: local('08:00:00').toISOString(),
+    lastEngagedDate: '2026-09-21', dailyEngagementCount: 2 });
+  for (const [time, state] of [['08:00:00', 'confirmed'], ['09:00:00', 'uncertain']]) {
+    f.store.db.prepare(`INSERT INTO lottery_attempts (account_id, post_id, hour_start, started_at, state)
+      VALUES ('a', 'post', ?, ?, ?)`).run(secondValueForTimeZone(local(time)), local(time).toISOString(), state);
+  }
+  assert.equal(claimAttempt(f.store, f.record, local('10:15:00')), true);
+  const next = ensureLotterySchedule(f.store, f.record, local('10:16:00'), () => 0);
+  assert.equal(next.scheduledSecond, secondValueForTimeZone(new Date('2026-09-22T07:30:00+08:00')));
 });
 
 test('a worker lease prevents concurrent processes and permits recovery after expiry', (t) => {
