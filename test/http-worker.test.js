@@ -244,19 +244,33 @@ test('four random replies per account and post survive restarts, then reset on t
     f.store.db.close();
     f.store.db = openEngagedStore(f.store.dbPath, f.store.htmlPath).db;
   }
-  const fifth = { ...f.record, scheduledSecond: secondValueForTimeZone(now) + 60 };
+  const fifth = { ...f.record, scheduledSecond: secondValueForTimeZone(now) + 900 };
   saveLotterySchedule(f.store, fifth);
-  assert.equal(claimAttempt(f.store, fifth, new Date(now.getTime() + 60000)), false);
-  for (const other of [{ ...fifth, accountId: 'b' }, { ...fifth, postId: 'other' }]) {
-    saveLotterySchedule(f.store, other);
-    assert.equal(claimAttempt(f.store, other, new Date(now.getTime() + 60000)), true);
-  }
-  const tomorrow = ensureLotterySchedule(f.store, f.record, now, () => 0);
+  const later = new Date(now.getTime() + 900000);
+  assert.equal(claimAttempt(f.store, fifth, later), false);
+  const other = { ...fifth, accountId: 'b' };
+  saveLotterySchedule(f.store, other);
+  assert.equal(claimAttempt(f.store, other, later), true);
+  const tomorrow = ensureLotterySchedule(f.store, f.record, later, () => 0);
   const opening = new Date('2026-09-22T07:30:00+08:00');
   assert.equal(tomorrow.scheduledSecond, secondValueForTimeZone(opening));
   await engagePost({ ...f, record: tomorrow, now: () => opening });
   assert.equal(getEngagement(f.store, 'a', 'post').dailyEngagementCount, 1);
   assert.equal(f.requests.filter(r => r.url === '/v2/flow/reply').length, 5);
+});
+
+test('the send transaction enforces 15 minutes from actual attempts across accounts and restarts', (t) => {
+  const f = fixture(t);
+  const late = local('10:15:08.500');
+  assert.equal(claimAttempt(f.store, f.record, late), true);
+  f.store.db.close();
+  f.store.db = openEngagedStore(f.store.dbPath, f.store.htmlPath).db;
+  const other = { ...f.record, accountId: 'b', postId: 'another', scheduledSecond: f.record.scheduledSecond + 900 };
+  saveLotterySchedule(f.store, other);
+  assert.equal(claimAttempt(f.store, other, local('10:30:08.499')), false);
+  f.store.db.exec("UPDATE lottery_attempts SET state = 'uncertain'");
+  assert.equal(claimAttempt(f.store, other, local('10:30:08.499')), false);
+  assert.equal(claimAttempt(f.store, other, local('10:30:08.500')), true);
 });
 
 test('pending and uncertain legacy sends count alongside successes without double counting', (t) => {

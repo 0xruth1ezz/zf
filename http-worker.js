@@ -5,7 +5,7 @@ const { default: log } = require('@apify/log');
 const {
   CONFIG, ENGAGED_DB, ENGAGED_HTML, PROFILE_DIR, loadAccounts, dateKeyForTimeZone,
   dateTimeMinuteValue, secondValueForTimeZone, ensureLotterySchedule, refreshLotterySchedules,
-  isLotteryEngagementDue, loadLotteryAttempts,
+  isLotteryEngagementDue, loadLotteryAttempts, nextReplyAllowedAt,
   rescheduleLotteryRequest, saveExistingEngagementMetadata,
 } = require('./zfrontier-lottery-crawler');
 const { openEngagedStore, getEngagement, getLotterySchedule, saveLotterySchedule, saveEngagement,
@@ -129,7 +129,8 @@ function claimAttempt(store, record, now = new Date()) {
     const fresh = { ...getEngagement(store, record.accountId, record.postId), ...getLotterySchedule(store, record.accountId, record.postId),
       attempts: loadLotteryAttempts(store, record, now) };
     let claimed = false;
-    if (fresh.scheduledSecond === record.scheduledSecond && isLotteryEngagementDue(fresh, now)) {
+    if (fresh.scheduledSecond === record.scheduledSecond && isLotteryEngagementDue(fresh, now)
+      && now.getTime() >= nextReplyAllowedAt(store)) {
       // Claim the exact planned second in the legacy hour_start column.
       claimed = Boolean(store.db.prepare(`INSERT OR IGNORE INTO lottery_attempts (account_id, post_id, hour_start, started_at)
         VALUES (?, ?, ?, ?)`).run(record.accountId, record.postId, record.scheduledSecond, now.toISOString()).changes);

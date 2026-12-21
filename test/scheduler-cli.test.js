@@ -50,7 +50,7 @@ function schedulerFixture(t) {
 test('database-only scheduler preserves assigned times, filters disabled accounts, and wakes 30 seconds early', (t) => {
   const { store, poll, schedule } = schedulerFixture(t);
   schedule('enabled', '09:01:00');
-  schedule('disabled', '08:00:00');
+  schedule('disabled', '09:00:45');
   const paused = getLotterySchedule(store, 'disabled', 'disabled').scheduledSecond;
   const assigned = getLotterySchedule(store, 'enabled', 'enabled').scheduledSecond;
   for (const [now, expected] of [['2026-09-20T01:00:00.000Z', '30\n'], ['2026-09-20T01:00:30.000Z', '0\n']]) {

@@ -41,7 +41,7 @@ const CONFIG = {
 
 const LOTTERY_PREPARE_SECONDS = 30;
 const LOTTERY_LATE_SECONDS = 15;
-const LOTTERY_SPACING_SECONDS = 5 * 60;
+const LOTTERY_SPACING_SECONDS = 15 * 60;
 const DAILY_LOTTERY_REPLIES = 4;
 const LOTTERY_OPEN_SECONDS = 7.5 * 3600;
 // Every post uses the same configured time zone; reuse the native ICU formatter.
@@ -221,6 +221,16 @@ function alreadyAttempted(record) {
   return Number.isFinite(engagedAt.getTime()) && secondValueForTimeZone(engagedAt) >= record.scheduledSecond;
 }
 
+// Pending and uncertain attempts may have reached the site. Legacy sends
+// can exist only in the report. Both tables store UTC timestamps.
+function nextReplyAllowedAt(store) {
+  const { attempted, sent } = store.db.prepare(`
+    SELECT (SELECT MAX(started_at) FROM lottery_attempts) AS attempted,
+           (SELECT MAX(engaged_at) FROM engaged_lotteries) AS sent
+  `).get();
+  return Math.max(Date.parse(attempted) || 0, Date.parse(sent) || 0) + LOTTERY_SPACING_SECONDS * 1000;
+}
+
 // Subtract the blocked seconds on both sides of each planned reply.
 function freeReplyRanges(start, end, occupied, gap) {
   const ranges = [];
@@ -234,7 +244,7 @@ function freeReplyRanges(start, end, occupied, gap) {
   return ranges;
 }
 
-function nextLotteryEngagementSecond(record, now = new Date(), random = Math.random, reserved = new Set()) {
+function nextLotteryEngagementSecond(record, now = new Date(), random = Math.random, reserved = new Set(), notBefore = 0) {
   const drawMinute = dateTimeMinuteValue(record.drawAt);
   if (drawMinute === null) return null;
   const nowSecond = secondValueForTimeZone(now);
@@ -245,34 +255,25 @@ function nextLotteryEngagementSecond(record, now = new Date(), random = Math.ran
     const end = Math.min(day + 86400, drawMinute * 60);
     const remaining = remainingReplies(record, day);
     if (remaining <= 0 || nowSecond >= end) continue;
-    const planned = record.scheduledSecond >= start && record.scheduledSecond < end
-      && nowSecond <= record.scheduledSecond + LOTTERY_LATE_SECONDS
-      && !reserved.has(record.scheduledSecond) && !alreadyAttempted(record);
-    if (planned && record.scheduledSecond <= nowSecond + LOTTERY_PREPARE_SECONDS) return record.scheduledSecond;
+    // Preserve the earlier of two conflicting plans left by a previous version.
+    if (record.scheduledSecond >= Math.max(start, notBefore) && record.scheduledSecond < end
+      && nowSecond <= record.scheduledSecond + LOTTERY_LATE_SECONDS && !alreadyAttempted(record)
+      && ![...reserved].some((s) => s <= record.scheduledSecond && record.scheduledSecond - s < LOTTERY_SPACING_SECONDS)) {
+      return record.scheduledSecond;
+    }
 
-    const earliest = Math.max(start, Math.ceil(nowSecond) + LOTTERY_PREPARE_SECONDS);
+    const earliest = Math.max(start, notBefore, Math.ceil(nowSecond) + LOTTERY_PREPARE_SECONDS);
     if (earliest >= end) continue;
-    const target = Math.min(remaining, Math.ceil((end - earliest) / LOTTERY_PREPARE_SECONDS));
-    const occupied = [...reserved].sort((a, b) => a - b);
-    for (const gap of [LOTTERY_SPACING_SECONDS, 60, 1]) {
-      // For existing close pairs, only move the later job and only if spacing improves.
-      if (planned && !occupied.some((s) => s < record.scheduledSecond && record.scheduledSecond - s < gap)) {
-        return record.scheduledSecond;
-      }
-      const ranges = freeReplyRanges(earliest, end, occupied, gap);
-      const available = ranges.reduce((sum, range) => sum + range.length, 0);
-      if (!available) continue;
-      const count = Math.min(remaining, Math.ceil(available / LOTTERY_PREPARE_SECONDS));
-      // Relax spacing before sacrificing another reply to the draw deadline.
-      if (gap > 1 && count < target) continue;
-      const spacing = Math.max(LOTTERY_PREPARE_SECONDS, Math.min(gap, Math.floor(available / count)));
-      const choices = available - (count - 1) * spacing;
-      const first = Math.min(...Array.from({ length: count }, () => random()));
-      let offset = Math.floor(first * choices);
-      for (const range of ranges) {
-        if (offset < range.length) return range.start + offset;
-        offset -= range.length;
-      }
+    const ranges = freeReplyRanges(earliest, end, [...reserved].sort((a, b) => a - b), LOTTERY_SPACING_SECONDS);
+    const available = ranges.reduce((sum, range) => sum + range.length, 0);
+    if (!available) continue;
+    const count = Math.min(remaining, Math.ceil(available / LOTTERY_SPACING_SECONDS));
+    const choices = available - (count - 1) * LOTTERY_SPACING_SECONDS;
+    const first = Math.min(...Array.from({ length: count }, () => random()));
+    let offset = Math.floor(first * choices);
+    for (const range of ranges) {
+      if (offset < range.length) return range.start + offset;
+      offset -= range.length;
     }
   }
   return null;
@@ -303,16 +304,14 @@ function ensureLotterySchedule(store, record, now = new Date(), random = Math.ra
     schedule.attempts = loadLotteryAttempts(store, record, now);
     const reserved = new Set(store.db.prepare(`
       SELECT scheduled_second FROM lottery_schedules
-      WHERE scheduled_second IS NOT NULL AND NOT (account_id = ? AND post_id = ?)
-    `).all(record.accountId, record.postId).map((row) => row.scheduled_second));
-    // Once a job finishes its old slot disappears from lottery_schedules.
-    const recent = store.db.prepare(`
-      SELECT engaged_at FROM engaged_lotteries WHERE account_id = ? ORDER BY engaged_at DESC LIMIT 1
-    `).get(record.accountId);
-    if (recent && Number.isFinite(Date.parse(recent.engaged_at))) {
-      reserved.add(Math.ceil(secondValueForTimeZone(new Date(recent.engaged_at))));
-    }
-    schedule.scheduledSecond = nextLotteryEngagementSecond(schedule, now, random, reserved);
+      WHERE scheduled_second >= ? AND NOT (account_id = ? AND post_id = ?)
+        AND (NOT EXISTS (SELECT 1 FROM zfrontier_accounts) OR account_id IN
+          (SELECT id FROM zfrontier_accounts WHERE enabled = 1 AND lottery_replies_enabled = 1))
+    `).all(secondValueForTimeZone(now) - LOTTERY_LATE_SECONDS, record.accountId, record.postId)
+      .map((row) => row.scheduled_second));
+    const allowedAt = nextReplyAllowedAt(store);
+    const notBefore = allowedAt > now.getTime() ? Math.ceil(secondValueForTimeZone(new Date(allowedAt))) : 0;
+    schedule.scheduledSecond = nextLotteryEngagementSecond(schedule, now, random, reserved, notBefore);
     if (!existing || ['title', 'url', 'drawAt', 'scheduledSecond']
       .some((key) => existing[key] !== schedule[key])) {
       saveLotterySchedule(store, schedule);
@@ -736,6 +735,7 @@ module.exports = {
   isDrawTimeCompleted,
   isLotteryEngagementDue,
   loadLotteryAttempts,
+  nextReplyAllowedAt,
   nextLotteryRequest,
   loadTrackedActiveLotteryRequests,
   mergePostRequests,

@@ -27,6 +27,7 @@ function openEngagedStore(dbPath, htmlPath) {
     );
     CREATE INDEX IF NOT EXISTS idx_engaged_lotteries_account_engaged_at
       ON engaged_lotteries (account_id, engaged_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_engaged_lotteries_engaged_at ON engaged_lotteries (engaged_at);
 
     CREATE TABLE IF NOT EXISTS lottery_schedules (
       account_id TEXT NOT NULL,
@@ -47,6 +48,7 @@ function openEngagedStore(dbPath, htmlPath) {
       reply_id TEXT,
       PRIMARY KEY (account_id, post_id, hour_start)
     );
+    CREATE INDEX IF NOT EXISTS idx_lottery_attempts_started_at ON lottery_attempts (started_at);
     CREATE TABLE IF NOT EXISTS worker_lease (
       name TEXT PRIMARY KEY,
       owner TEXT NOT NULL,
